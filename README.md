@@ -1,0 +1,99 @@
+# yaoci
+
+yaoci is a C implementation of an OCI runtime engine. It is intended as a
+runc-compatible runtime binary that Docker's runc containerd shim can invoke.
+The project is currently a small, buildable foundation; the runtime
+implementation will grow under src/ and its public interfaces under include/.
+
+## Quick start
+
+Install [libocispec](https://github.com/containers/libocispec) first. yaoci
+uses its generated OCI-spec parser to load bundle `config.json` files; the
+library must be available as the `ocispec` pkg-config package.
+
+```sh
+git clone https://github.com/containers/libocispec.git
+cd libocispec
+./autogen.sh && ./configure && make && sudo make install
+```
+
+```sh
+make build
+./build/yaoci create --bundle /path/to/bundle container-id
+make test
+```
+
+For a nonstandard installation, point pkg-config at its metadata before
+building, for example `PKG_CONFIG_PATH=/opt/lib/pkgconfig make build`.
+
+Useful development targets include `make check`, `make debug`, `make release`,
+`make asan`, `make format`, and `make clean`. Run `make help` for the complete
+list.
+
+## Layout
+
+```
+include/yaoci/  Public headers
+src/            Runtime and CLI implementation
+tests/          Unit tests
+build/          Generated binaries and object files (ignored)
+docs/           Design notes and OCI-spec research
+scripts/        Development and packaging helpers
+```
+
+## Docker integration
+
+After installing yaoci in a stable location, register it as Docker's
+alternative runc-compatible runtime:
+
+```json
+{
+  "runtimes": {
+    "yaoci": {
+      "path": "/usr/local/bin/yaoci"
+    }
+  }
+}
+```
+
+Place this in Docker's daemon.json, restart Docker, then select it with:
+
+```sh
+docker run --runtime=yaoci …
+```
+
+This does not mean Docker invokes yaoci with docker run arguments. Its
+containerd shim invokes the OCI-runtime commands (create, start, state, kill,
+and delete) against OCI bundles.
+
+## Docker configuration capture
+
+Run the transactional Docker test:
+
+```sh
+make docker-test
+```
+
+The target temporarily registers the built `yaoci` binary in
+`/etc/docker/daemon.json`, restarts Docker, runs a small Alpine container, and
+then restores the exact prior daemon configuration and restarts Docker again.
+Restoration runs even if the Docker command fails or is interrupted. During the
+`create` call, yaoci serializes its already-loaded OCI configuration to the
+Docker runtime log as a JSON record. The complete configuration is in that
+record's `ociConfig` field. No container or process is created by yaoci yet,
+so Docker is expected to fail at `create` after the configuration has been
+logged. That failure is the expected result of `make docker-test`.
+
+The target prints and preserves `build/docker-oci-input.log`, which records
+the complete argv Docker passed to yaoci and the full serialized OCI
+configuration.
+
+For manual testing, use `make docker-runtime-setup`, run Docker commands, and
+finish with `make docker-runtime-restore`. The setup target refuses to replace
+an existing saved configuration, protecting the original Docker state.
+
+Override the registered runtime name or image if needed:
+
+```sh
+make docker-test DOCKER_RUNTIME=my-yaoci DOCKER_IMAGE=busybox:1.36
+```

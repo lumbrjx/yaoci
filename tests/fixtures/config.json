@@ -1,0 +1,11 @@
+{
+  "ociVersion": "1.0.2",
+  "process": {
+    "terminal": false,
+    "args": ["/bin/sh"],
+    "cwd": "/"
+  },
+  "root": {
+    "path": "rootfs"
+  }
+}
