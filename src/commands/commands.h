@@ -3,7 +3,7 @@
 
 #include <stdbool.h>
 
-typedef enum {
+enum command {
   COMMAND_UNKNOWN,
   COMMAND_HELP,
   COMMAND_CREATE,
@@ -12,7 +12,7 @@ typedef enum {
   COMMAND_KILL,
   COMMAND_DELETE,
   COMMAND_VERSION,
-} command_t;
+};
 
 struct global_options {
   const char *root;
@@ -58,14 +58,28 @@ union command_options {
 struct command_request {
   const char *program;
   struct global_options global;
-  command_t command;
+  enum command command;
   union command_options options;
 };
 
-int create_command(const struct create_options *options);
-int start_command(const struct start_options *options);
-int state_command(const struct state_options *options);
-int kill_command(const struct kill_options *options);
-int delete_command(const struct delete_options *options);
+/** Execute the create use case through process operations and state storage. */
+int create_command(const struct global_options *global,
+                   const struct create_options *options);
+
+/** Execute the start use case and persist its completed transition. */
+int start_command(const struct global_options *global,
+                  const struct start_options *options);
+
+/** Reconcile and report the requested container state. */
+int state_command(const struct global_options *global,
+                  const struct state_options *options);
+
+/** Signal the identity-checked container process. */
+int kill_command(const struct global_options *global,
+                 const struct kill_options *options);
+
+/** Delete stopped state, terminating the process first when forced. */
+int delete_command(const struct global_options *global,
+                   const struct delete_options *options);
 
 #endif /* YAOCI_COMMANDS_H */

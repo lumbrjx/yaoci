@@ -4,6 +4,7 @@
 #include "router.h"
 #include "yaoci/runtime.h"
 
+/** Print the command-line usage summary. */
 static void print_usage(const char *program) {
   printf("Usage: %s <command> [options] <container-id>\n", program);
   puts("\nOCI runtime commands:");
@@ -28,15 +29,15 @@ int route_command(const struct command_request *request) {
     puts(yaoci_version());
     return 0;
   case COMMAND_CREATE:
-    return create_command(&request->options.create);
+    return create_command(&request->global, &request->options.create);
   case COMMAND_START:
-    return start_command(&request->options.start);
+    return start_command(&request->global, &request->options.start);
   case COMMAND_STATE:
-    return state_command(&request->options.state);
+    return state_command(&request->global, &request->options.state);
   case COMMAND_KILL:
-    return kill_command(&request->options.kill);
+    return kill_command(&request->global, &request->options.kill);
   case COMMAND_DELETE:
-    return delete_command(&request->options.delete);
+    return delete_command(&request->global, &request->options.delete);
   case COMMAND_UNKNOWN:
     return 2;
   }

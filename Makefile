@@ -6,6 +6,12 @@ TEST_BIN     := $(BUILD_DIR)/test_runtime
 DOCKER       ?= docker
 DOCKER_RUNTIME ?= yaoci
 DOCKER_IMAGE ?= alpine:3.20
+DOCKER_TEST_NAME ?= yaoci-integration-test
+DOCKER_TEST_PROGRAM ?= /bin/busybox
+DOCKER_TEST_MARKER ?= yaoci-docker-ok
+DOCKER_TEST_TIMEOUT ?= 30
+DOCKER_CLEANUP_TIMEOUT ?= 10
+TIMEOUT      ?= timeout
 DOCKER_DAEMON_CONFIG ?= /etc/docker/daemon.json
 DOCKER_RUNTIME_PATH := $(abspath $(BIN))
 DOCKER_CONFIG_BACKUP := $(BUILD_DIR)/docker-daemon.json.before-yaoci
@@ -118,16 +124,33 @@ docker-runtime-restore:
 	rm -f "$$absent"; \
 	sudo rm -f "$$backup"
 
-# The trap restores Docker whether the container command succeeds, fails, or
-# is interrupted. yaoci only observes the bundle, so Docker failing at create
-# is the expected result and means no container process was created.
+# Require a complete Docker lifecycle through yaoci. The image-only BusyBox
+# path proves that the command ran inside the bundle rootfs rather than on the
+# host. The trap removes test artifacts and restores Docker on every exit path.
 docker-test: docker-runtime-setup
 	@set -eu; \
 	config='$(DOCKER_DAEMON_CONFIG)'; \
 	backup='$(DOCKER_CONFIG_BACKUP)'; \
 	absent='$(DOCKER_CONFIG_ABSENT)'; \
+	capture='$(DOCKER_CAPTURE_LOG)'; \
+	name='$(DOCKER_TEST_NAME)'; \
+	test_timeout='$(DOCKER_TEST_TIMEOUT)'; \
+	cleanup_timeout='$(DOCKER_CLEANUP_TIMEOUT)'; \
+	output=$$(mktemp); \
+	owns_container=0; \
 	cleanup() { \
 	  result=$$?; \
+	  trap - EXIT HUP INT TERM; \
+	  if test "$$owns_container" -eq 1 && \
+	     $(TIMEOUT) "$$cleanup_timeout" $(DOCKER) container inspect "$$name" \
+	       >/dev/null 2>&1; then \
+	    if ! $(TIMEOUT) "$$cleanup_timeout" $(DOCKER) rm --force "$$name" \
+	      >/dev/null 2>&1; then \
+	      echo "yaoci: could not remove test container $$name" >&2; \
+	      result=1; \
+	    fi; \
+	  fi; \
+	  rm -f "$$output"; \
 	  if test -e "$$absent"; then \
 	    sudo rm -f "$$config" && rm -f "$$absent" || result=1; \
 	  elif test -e "$$backup"; then \
@@ -139,15 +162,69 @@ docker-test: docker-runtime-setup
 	  sudo systemctl restart docker || result=1; \
 	  exit $$result; \
 	}; \
-	trap cleanup EXIT HUP INT TERM; \
-	if $(DOCKER) run --rm --runtime=$(DOCKER_RUNTIME) $(DOCKER_IMAGE) true; then \
-	  echo 'yaoci: Docker unexpectedly created a container' >&2; \
+	trap cleanup EXIT; \
+	trap 'exit 130' HUP INT TERM; \
+	if ! $(TIMEOUT) "$$test_timeout" $(DOCKER) info >/dev/null; then \
+	  echo 'yaoci: Docker daemon is unavailable' >&2; \
 	  exit 1; \
-	else \
-	  echo 'yaoci: Docker stopped at the expected observer-only create command'; \
-	fi
-	@echo '--- Docker input captured by yaoci ---'
-	@sudo cat '$(DOCKER_CAPTURE_LOG)'
+	fi; \
+	if $(TIMEOUT) "$$test_timeout" $(DOCKER) container inspect "$$name" \
+	  >/dev/null 2>&1; then \
+	  echo "yaoci: test container $$name already exists" >&2; \
+	  exit 1; \
+	fi; \
+	owns_container=1; \
+	if ! $(TIMEOUT) "$$test_timeout" $(DOCKER) run --detach --name "$$name" \
+	  --runtime='$(DOCKER_RUNTIME)' '$(DOCKER_IMAGE)' \
+	  '$(DOCKER_TEST_PROGRAM)' sh -c \
+	  'test -f /etc/alpine-release && echo $(DOCKER_TEST_MARKER) && exec /bin/busybox sleep 30' \
+	  >/dev/null; then \
+	  echo 'yaoci: Docker create/start failed' >&2; \
+	  sudo cat "$$capture" || true; \
+	  exit 1; \
+	fi; \
+	if test "$$($(TIMEOUT) "$$test_timeout" $(DOCKER) inspect \
+	  --format '{{.State.Running}}' "$$name")" != true; then \
+	  echo 'yaoci: Docker did not observe a running container' >&2; \
+	  exit 1; \
+	fi; \
+	attempt=0; \
+	while ! $(TIMEOUT) "$$test_timeout" $(DOCKER) logs "$$name" \
+	      >"$$output" 2>/dev/null || \
+	      ! grep -Fxq '$(DOCKER_TEST_MARKER)' "$$output"; do \
+	  attempt=$$((attempt + 1)); \
+	  if test "$$attempt" -ge 20; then \
+	    echo 'yaoci: container rootfs/output check failed' >&2; \
+	    cat "$$output" >&2; \
+	    exit 1; \
+	  fi; \
+	  sleep 0.1; \
+	done; \
+	if ! $(TIMEOUT) "$$test_timeout" $(DOCKER) stop --time 1 "$$name" \
+	  >/dev/null; then \
+	  echo 'yaoci: Docker stop/kill failed' >&2; \
+	  exit 1; \
+	fi; \
+	if ! $(TIMEOUT) "$$test_timeout" $(DOCKER) rm "$$name" >/dev/null; then \
+	  echo 'yaoci: Docker delete failed' >&2; \
+	  exit 1; \
+	fi; \
+	owns_container=0; \
+	if $(TIMEOUT) "$$test_timeout" $(DOCKER) container inspect "$$name" \
+	  >/dev/null 2>&1; then \
+	  echo 'yaoci: Docker still reports the removed test container' >&2; \
+	  exit 1; \
+	fi; \
+	for command in create start state kill delete; do \
+	  if ! sudo grep -Eq "argv\\[[0-9]+\\]: $$command$$" "$$capture"; then \
+	    echo "yaoci: Docker never invoked $$command" >&2; \
+	    sudo cat "$$capture" || true; \
+	    exit 1; \
+	  fi; \
+	done; \
+	echo '--- Docker input captured by yaoci ---'; \
+	sudo cat "$$capture"; \
+	echo 'yaoci: Docker integration test passed'
 
 check: lint test
 
@@ -178,10 +255,10 @@ help:
 	  '  build       Build the yaoci executable (default).' \
 	  '  run         Build and run the executable.' \
 	  '  test        Build and run unit tests.' \
-	  '  docker-test Run Docker with yaoci, then restore Docker configuration.' \
+	  '  docker-test Require a complete Docker lifecycle through yaoci.' \
 	  '  docker-runtime-setup Register built yaoci with Docker for manual testing.' \
 	  '  docker-runtime-restore Restore Docker configuration saved by setup.' \
-	  '  docker-test prints build/docker-oci-input.log after Docker exits.' \
+	  '  docker-test always restores Docker and prints its captured runtime calls.' \
 	  '  check       Run syntax checks and unit tests.' \
 	  '  debug       Clean and build with debug flags.' \
 	  '  release     Clean and build an optimized release.' \

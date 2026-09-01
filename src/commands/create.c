@@ -1,68 +1,62 @@
-#include <stdio.h>
-#include <stdlib.h>
-
-#include "yaoci/errors.h"
+#include "commands/commands.h"
+#include "logging.h"
+#include "ops.h"
+#include "state.h"
 #include "yaoci/oci_config.h"
 
-#include "commands/commands.h"
-
-static void print_create_message(const char *message) {
-  fprintf(stderr, "{\"level\":\"error\",\"msg\":\"yaoci: %s\"}\n", message);
+/** Report a create failure and return the OCI runtime failure status. */
+static int create_error(enum error_code error) {
+  log_command_error("create", error);
+  return 125;
 }
 
-static void capture_loaded_config(const char *json) {
-  const char *path = getenv("YAOCI_DEBUG_LOG");
-  FILE *stream;
+/** Roll back a created process while retaining the primary error. */
+static int cancel_create(struct process_identity process,
+                         enum error_code error) {
+  enum error_code cleanup_error = terminate_process(&process);
 
-  if (path == NULL) {
-    return;
-  }
-
-  stream = fopen(path, "a");
-  if (stream != NULL) {
-    fprintf(stream, "OCI configuration:\n%s\n", json);
-    fclose(stream);
-  }
+  if (cleanup_error)
+    log_command_error("create cleanup", cleanup_error);
+  return create_error(error);
 }
 
-static void print_loaded_config(const oci_config *config) {
-  char *generate_error = NULL;
-  char *json = runtime_spec_schema_config_schema_generate_json(config, NULL,
-                                                               &generate_error);
-
-  if (json == NULL) {
-    print_create_message("cannot serialize loaded config.json");
-  } else {
-    capture_loaded_config(json);
-    fprintf(stderr,
-            "{\"level\":\"error\",\"msg\":\"yaoci: observer-only "
-            "create\",\"ociConfig\":%s}\n",
-            json);
-  }
-
-  free(generate_error);
-  free(json);
-}
-
-int create_command(const struct create_options *options) {
+/** Create a stopped process from a valid OCI bundle. */
+static enum error_code create_bundle_process(
+    const char *bundle, struct process_identity *process) {
+  oci_config *config = 0;
+  enum error_code capture_error;
   enum error_code error;
-  oci_config *config = NULL;
-  int status = 125;
 
-  if (oci_config_load_bundle(options->bundle, &config, &error) != 0) {
-    print_create_message(error_message(error));
-    status = 125;
-  } else if (oci_config_validate_linux(config, &error) != 0) {
-    print_loaded_config(config);
-    print_create_message(error_message(error));
-    status = 125;
-  } else {
-    print_loaded_config(config);
-    print_create_message(
-        "configuration parsed successfully; container creation is not "
-        "implemented");
+  error = load_oci_config(bundle, &config);
+  if (error)
+    return error;
+  capture_error = capture_config(config);
+  if (capture_error)
+    log_command_error("debug capture", capture_error);
+  error = validate_oci_config(config);
+  if (error) {
+    free_oci_config(config);
+    return error;
   }
+  error = create_process(oci_args(config), process);
+  free_oci_config(config);
+  return error;
+}
 
-  oci_config_free(config);
-  return status;
+int create_command(const struct global_options *global,
+                   const struct create_options *options) {
+  struct process_identity process;
+  struct container_state state;
+  enum error_code error;
+
+  error = create_bundle_process(options->bundle, &process);
+  if (error)
+    return create_error(error);
+  error = init_state(&state, options->container_id, options->bundle, process);
+  if (error)
+    return cancel_create(process, error);
+  error = add_state(global->root, &state);
+  if (error)
+    return cancel_create(process, error);
+  return 0;
 }

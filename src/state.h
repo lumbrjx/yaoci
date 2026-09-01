@@ -2,7 +2,11 @@
 #define YAOCI_STATE_H
 
 #include <stdbool.h>
-#include <sys/types.h>
+
+#include "process.h"
+#include "yaoci/errors.h"
+
+#define CONTAINER_STATE_TEXT_MAX 4096
 
 enum container_status {
   CONTAINER_CREATED,
@@ -11,28 +15,34 @@ enum container_status {
 };
 
 struct container_state {
-  char *id;
-  char *bundle;
-  pid_t pid;
-  unsigned long long pid_start_time;
+  char id[CONTAINER_STATE_TEXT_MAX];
+  char bundle[CONTAINER_STATE_TEXT_MAX];
+  struct process_identity process;
   enum container_status status;
 };
 
-void container_state_init(struct container_state *state);
-void container_state_reset(struct container_state *state);
+/** Exclusively persist a new container state. */
+enum error_code add_state(const char *root,
+                          const struct container_state *state);
 
-/* Create a new, exclusive state directory and write its state.json file. */
-int container_state_create(const char *root, const struct container_state *state);
+/** Load and validate a container state. */
+enum error_code load_state(const char *root, const char *container_id,
+                           struct container_state *state);
 
-/* Load or atomically replace state.json for a known container. */
-int container_state_load(const char *root, const char *id,
-                         struct container_state *state);
-int container_state_write(const char *root, const struct container_state *state);
+/** Atomically replace an existing container state. */
+enum error_code save_state(const char *root,
+                           const struct container_state *state);
 
-/* Remove a container's state directory. It must contain only state.json. */
-int container_state_delete(const char *root, const char *id);
+/** Remove a container state and its directory. */
+enum error_code remove_state(const char *root, const char *container_id);
 
-/* Mark a live container stopped when its recorded process no longer matches. */
-int container_state_reconcile(struct container_state *state, bool *changed);
+/** Mark state stopped when the process is gone. */
+bool sync_state(struct container_state *state,
+                enum process_status process_status);
+
+/** Initialize a state record from command-owned strings and process identity. */
+enum error_code init_state(struct container_state *state,
+                           const char *container_id, const char *bundle,
+                           struct process_identity process);
 
 #endif /* YAOCI_STATE_H */

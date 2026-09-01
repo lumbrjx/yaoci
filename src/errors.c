@@ -1,5 +1,6 @@
 #include "yaoci/errors.h"
 
+/** Return a stable diagnostic for a runtime error code. */
 const char *error_message(enum error_code code) {
   switch (code) {
   case ERROR_NONE:
@@ -32,6 +33,46 @@ const char *error_message(enum error_code code) {
     return "process.cwd must be an absolute path";
   case ERROR_NON_LINUX_CONFIG:
     return "non-Linux OCI configuration is unsupported";
+  case ERROR_CONFIG_CAPTURE:
+    return "cannot capture OCI configuration";
+  case ERROR_OUTPUT:
+    return "cannot write command output";
+  case ERROR_MEMORY:
+    return "out of memory";
+  case ERROR_PROCESS_CREATE:
+    return "cannot create container process";
+  case ERROR_PROCESS_TIMEOUT:
+    return "container process operation timed out";
+  case ERROR_PROCESS_INSPECT:
+    return "cannot inspect container process";
+  case ERROR_PROCESS_NOT_FOUND:
+    return "container process not found";
+  case ERROR_PROCESS_SIGNAL:
+    return "cannot signal container process";
+  case ERROR_SIGNAL_INVALID:
+    return "invalid signal";
+  case ERROR_PROCESS_START:
+    return "cannot start container process";
+  case ERROR_PROCESS_CLEANUP:
+    return "cannot clean up container process";
+  case ERROR_STATE_ID:
+    return "invalid container ID";
+  case ERROR_STATE_EXISTS:
+    return "container already exists";
+  case ERROR_STATE_NOT_FOUND:
+    return "container state not found";
+  case ERROR_STATE_INVALID:
+    return "container state is invalid";
+  case ERROR_STATE_READ:
+    return "cannot read container state";
+  case ERROR_STATE_WRITE:
+    return "cannot persist container state";
+  case ERROR_STATE_REMOVE:
+    return "cannot remove container state";
+  case ERROR_CONTAINER_NOT_CREATED:
+    return "container is not in created state";
+  case ERROR_CONTAINER_RUNNING:
+    return "container is still running";
   }
 
   return "unknown error";

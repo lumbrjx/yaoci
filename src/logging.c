@@ -3,10 +3,14 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #include "logging.h"
 
+static const char *debug_capture_path;
+
+/** Redirect runtime diagnostics to path when requested. */
 int configure_runtime_log(const char *path) {
   int log_fd;
 
@@ -26,6 +30,7 @@ int configure_runtime_log(const char *path) {
   return 0;
 }
 
+/** Record the invocation and retain the configured capture path. */
 int configure_debug_capture(const char *path, int argc, char *argv[]) {
   FILE *stream;
   int index;
@@ -43,6 +48,33 @@ int configure_debug_capture(const char *path, int argc, char *argv[]) {
   for (index = 0; index < argc; index++) {
     fprintf(stream, "  argv[%d]: %s\n", index, argv[index]);
   }
-  fclose(stream);
-  return setenv("YAOCI_DEBUG_LOG", path, 1);
+  if (fclose(stream) != 0) {
+    return -1;
+  }
+  debug_capture_path = path;
+  return 0;
+}
+
+void log_command_error(const char *command, enum error_code error) {
+  fprintf(stderr, "yaoci: %s: %s\n", command, error_message(error));
+}
+
+enum error_code capture_config(const oci_config *config) {
+  enum error_code error;
+  char *json;
+  FILE *stream;
+
+  if (debug_capture_path == NULL)
+    return ERROR_NONE;
+  error = make_oci_json(config, &json);
+  if (error)
+    return error;
+  stream = fopen(debug_capture_path, "a");
+  if (stream == NULL) {
+    free_oci_json(json);
+    return ERROR_CONFIG_CAPTURE;
+  }
+  fprintf(stream, "OCI configuration:\n%s\n", json);
+  free_oci_json(json);
+  return fclose(stream) == 0 ? ERROR_NONE : ERROR_CONFIG_CAPTURE;
 }

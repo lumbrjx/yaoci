@@ -4,6 +4,8 @@
 
 #include "parse.h"
 
+#define DEFAULT_STATE_ROOT "/run/yaoci"
+
 static int parse_create_options(int argc, char *argv[],
                                 struct create_options *options,
                                 const char **error) {
@@ -105,7 +107,7 @@ static int parse_delete_options(int argc, char *argv[],
   return 0;
 }
 
-static command_t command_from_name(const char *name) {
+static enum command command_from_name(const char *name) {
   if (strcmp(name, "create") == 0)
     return COMMAND_CREATE;
   if (strcmp(name, "start") == 0)
@@ -211,6 +213,7 @@ int parse_command_line(int argc, char *argv[], struct command_request *request,
 
   memset(request, 0, sizeof(*request));
   request->program = argv[0];
+  request->global.root = DEFAULT_STATE_ROOT;
   request->command = COMMAND_UNKNOWN;
   *error = NULL;
 
