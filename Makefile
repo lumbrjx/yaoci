@@ -22,7 +22,7 @@ CC           ?= cc
 PKG_CONFIG   ?= pkg-config
 OCISPEC_CFLAGS ?= $(shell $(PKG_CONFIG) --cflags ocispec 2>/dev/null)
 OCISPEC_LIBS   ?= $(shell $(PKG_CONFIG) --libs ocispec 2>/dev/null)
-CPPFLAGS     := -Iinclude -Isrc -MMD -MP $(OCISPEC_CFLAGS)
+CPPFLAGS     := -D_GNU_SOURCE -Iinclude -Isrc -MMD -MP $(OCISPEC_CFLAGS)
 CFLAGS       ?= -std=c11 -Wall -Wextra -Wpedantic -Werror -g -O0
 LDFLAGS      ?=
 LDLIBS       ?= $(OCISPEC_LIBS)
@@ -36,7 +36,7 @@ TEST_OBJ     := $(TEST_SRC:%.c=$(OBJ_DIR)/%.o)
 DEPS         := $(APP_OBJ:.o=.d) $(TEST_OBJ:.o=.d)
 
 .DEFAULT_GOAL := build
-.PHONY: all build run test unit-test docker-runtime-setup docker-runtime-restore docker-test check clean debug release asan format lint help
+.PHONY: all build run test unit-test rootfs-test docker-runtime-setup docker-runtime-restore docker-test check clean debug release asan format lint help
 
 ifeq ($(strip $(OCISPEC_LIBS)$(LDLIBS)),)
 $(error libocispec is required. Install it so that 'pkg-config --libs ocispec' succeeds, or set OCISPEC_CFLAGS and LDLIBS explicitly.)
@@ -64,6 +64,16 @@ run: $(BIN)
 
 test unit-test: $(TEST_BIN)
 	$(TEST_BIN)
+
+# Exercise privileged rootfs assertions in an isolated user namespace when
+# supported by the host kernel. The ordinary test suite remains rootless.
+rootfs-test: $(TEST_BIN)
+	@if command -v unshare >/dev/null 2>&1 && \
+	  unshare --user --map-root-user true >/dev/null 2>&1; then \
+	  unshare --user --map-root-user $(TEST_BIN); \
+	else \
+	  echo 'yaoci: rootfs test skipped; user namespaces are unavailable'; \
+	fi
 
 # Save the current Docker configuration, register the freshly built runtime,
 # and restart Docker. Use `make docker-runtime-restore` to undo this manually.
@@ -226,7 +236,7 @@ docker-test: docker-runtime-setup
 	sudo cat "$$capture"; \
 	echo 'yaoci: Docker integration test passed'
 
-check: lint test
+check: lint test rootfs-test
 
 lint:
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only $(APP_SRC) $(TEST_SRC)
@@ -255,6 +265,7 @@ help:
 	  '  build       Build the yaoci executable (default).' \
 	  '  run         Build and run the executable.' \
 	  '  test        Build and run unit tests.' \
+	  '  rootfs-test Verify chroot isolation in a disposable user namespace.' \
 	  '  docker-test Require a complete Docker lifecycle through yaoci.' \
 	  '  docker-runtime-setup Register built yaoci with Docker for manual testing.' \
 	  '  docker-runtime-restore Restore Docker configuration saved by setup.' \

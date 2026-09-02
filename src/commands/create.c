@@ -1,3 +1,5 @@
+#include <limits.h>
+
 #include "commands/commands.h"
 #include "logging.h"
 #include "ops.h"
@@ -23,23 +25,29 @@ static int cancel_create(struct process_identity process,
 /** Create a stopped process from a valid OCI bundle. */
 static enum error_code create_bundle_process(
     const char *bundle, struct process_identity *process) {
+  char rootfs[PATH_MAX];
   oci_config *config = 0;
   enum error_code capture_error;
   enum error_code error;
 
-  error = load_oci_config(bundle, &config);
+  error = load_config(bundle, &config);
   if (error)
     return error;
   capture_error = capture_config(config);
   if (capture_error)
     log_command_error("debug capture", capture_error);
-  error = validate_oci_config(config);
+  error = validate_config(config);
   if (error) {
-    free_oci_config(config);
+    free_config(config);
     return error;
   }
-  error = create_process(oci_args(config), process);
-  free_oci_config(config);
+  error = resolve_rootfs(bundle, config, rootfs);
+  if (error) {
+    free_config(config);
+    return error;
+  }
+  error = create_process(config_args(config), rootfs, process);
+  free_config(config);
   return error;
 }
 

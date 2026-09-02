@@ -6,6 +6,6 @@
     "cwd": "/"
   },
   "root": {
-    "path": "rootfs"
+    "path": "/"
   }
 }

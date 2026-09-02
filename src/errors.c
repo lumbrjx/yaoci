@@ -25,6 +25,14 @@ const char *error_message(enum error_code code) {
     return "unsupported OCI version";
   case ERROR_ROOT_PATH_REQUIRED:
     return "root.path is required";
+  case ERROR_ROOTFS_RESOLVE:
+    return "cannot resolve the container root filesystem";
+  case ERROR_ROOTFS_NOT_DIRECTORY:
+    return "container root filesystem is not a directory";
+  case ERROR_ROOTFS_OUTSIDE_BUNDLE:
+    return "relative root filesystem escapes the bundle";
+  case ERROR_ROOTFS_ENTER:
+    return "cannot enter the container root filesystem";
   case ERROR_PROCESS_REQUIRED:
     return "process is required";
   case ERROR_PROCESS_ARGS_REQUIRED:

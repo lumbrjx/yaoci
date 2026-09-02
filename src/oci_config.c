@@ -1,8 +1,9 @@
-#define _POSIX_C_SOURCE 200809L
-
 #include <fcntl.h>
+#include <limits.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -10,7 +11,7 @@
 
 #include "yaoci/oci_config.h"
 
-enum error_code load_oci_config(const char *bundle, oci_config **config) {
+enum error_code load_config(const char *bundle, oci_config **config) {
   char *parse_error = NULL;
   FILE *stream;
   struct stat stat_buffer;
@@ -59,7 +60,7 @@ enum error_code load_oci_config(const char *bundle, oci_config **config) {
   return ERROR_NONE;
 }
 
-enum error_code validate_oci_config(const oci_config *config) {
+enum error_code validate_config(const oci_config *config) {
   if (config == NULL) {
     return ERROR_CONFIG_MISSING;
   }
@@ -89,16 +90,16 @@ enum error_code validate_oci_config(const oci_config *config) {
   return ERROR_NONE;
 }
 
-void free_oci_config(oci_config *config) {
+void free_config(oci_config *config) {
   if (config != NULL)
     free_runtime_spec_schema_config_schema(config);
 }
 
-const char *oci_version(const oci_config *config) {
+const char *config_version(const oci_config *config) {
   return config != NULL ? config->oci_version : NULL;
 }
 
-const char *oci_rootfs(const oci_config *config) {
+const char *config_rootfs(const oci_config *config) {
   if (config == NULL || config->root == NULL) {
     return NULL;
   }
@@ -106,13 +107,53 @@ const char *oci_rootfs(const oci_config *config) {
   return config->root->path;
 }
 
-char *const *oci_args(const oci_config *config) {
+/** Return whether path is the bundle itself or one of its descendants. */
+static bool inside_bundle(const char *bundle, const char *path) {
+  size_t length = strlen(bundle);
+
+  if (strcmp(bundle, "/") == 0)
+    return *path == '/';
+  return strncmp(bundle, path, length) == 0 &&
+         (path[length] == '\0' || path[length] == '/');
+}
+
+enum error_code resolve_rootfs(const char *bundle, const oci_config *config,
+                               char path[PATH_MAX]) {
+  char bundle_path[PATH_MAX];
+  char candidate[PATH_MAX];
+  const char *configured_path;
+  struct stat metadata;
+  int length;
+
+  if (bundle == NULL || config == NULL || path == NULL)
+    return ERROR_INVALID_ARGUMENT;
+  configured_path = config_rootfs(config);
+  if (configured_path == NULL || *configured_path == '\0')
+    return ERROR_ROOT_PATH_REQUIRED;
+  if (realpath(bundle, bundle_path) == NULL)
+    return ERROR_ROOTFS_RESOLVE;
+  if (*configured_path == '/') {
+    length = snprintf(candidate, sizeof(candidate), "%s", configured_path);
+  } else {
+    length = snprintf(candidate, sizeof(candidate), "%s/%s", bundle_path,
+                      configured_path);
+  }
+  if (length < 0 || length >= PATH_MAX || realpath(candidate, path) == NULL)
+    return ERROR_ROOTFS_RESOLVE;
+  if (*configured_path != '/' && !inside_bundle(bundle_path, path))
+    return ERROR_ROOTFS_OUTSIDE_BUNDLE;
+  if (stat(path, &metadata) == -1)
+    return ERROR_ROOTFS_RESOLVE;
+  return S_ISDIR(metadata.st_mode) ? ERROR_NONE : ERROR_ROOTFS_NOT_DIRECTORY;
+}
+
+char *const *config_args(const oci_config *config) {
   if (config == NULL || config->process == NULL)
     return NULL;
   return config->process->args;
 }
 
-enum error_code make_oci_json(const oci_config *config, char **json) {
+enum error_code make_config_json(const oci_config *config, char **json) {
   char *generate_error = NULL;
 
   if (config == NULL || json == NULL)
@@ -123,6 +164,6 @@ enum error_code make_oci_json(const oci_config *config, char **json) {
   return *json == NULL ? ERROR_CONFIG_CAPTURE : ERROR_NONE;
 }
 
-void free_oci_json(char *json) {
+void free_config_json(char *json) {
   free(json);
 }

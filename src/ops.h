@@ -4,8 +4,8 @@
 #include "process.h"
 #include "yaoci/errors.h"
 
-/** Create a stopped process and verify its persistent identity. */
-enum error_code create_process(char *const arguments[],
+/** Create a stopped process inside rootfs and verify its identity. */
+enum error_code create_process(char *const arguments[], const char *rootfs,
                                struct process_identity *process);
 
 /** Continue a process after verifying that its identity still matches. */

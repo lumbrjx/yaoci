@@ -1,6 +1,5 @@
-#define _POSIX_C_SOURCE 200809L
-
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -16,6 +15,64 @@
 #define CHILD_WAIT_TIMEOUT_MS 5000U
 #define CHILD_WAIT_POLL_MS 10U
 #define CHILD_REAP_TIMEOUT_MS 100U
+
+/** Open a close-on-exec channel for child setup errors. */
+static enum error_code open_error_channel(int descriptors[2]) {
+  if (pipe2(descriptors, O_CLOEXEC) == -1)
+    return ERROR_PROCESS_CREATE;
+  return ERROR_NONE;
+}
+
+/** Report a setup error to the parent and exit without inherited cleanup. */
+static _Noreturn void fail_child(int descriptor, enum error_code error) {
+  const char *data = (const char *)&error;
+  size_t written = 0;
+
+  while (written < sizeof(error)) {
+    ssize_t result = write(descriptor, data + written, sizeof(error) - written);
+    if (result == -1 && errno == EINTR)
+      continue;
+    if (result <= 0)
+      break;
+    written += (size_t)result;
+  }
+  _exit(EXIT_FAILURE);
+}
+
+/** Read a child setup error or retain the parent's fallback error. */
+static enum error_code read_child_error(int descriptor,
+                                        enum error_code fallback) {
+  enum error_code error;
+  ssize_t result;
+
+  do {
+    result = read(descriptor, &error, sizeof(error));
+  } while (result == -1 && errno == EINTR);
+  close(descriptor);
+  return result == (ssize_t)sizeof(error) ? error : fallback;
+}
+
+/** Enter rootfs and release the last descriptor to the host filesystem. */
+static enum error_code enter_rootfs(int descriptor) {
+  if (fchdir(descriptor) == -1 || chroot(".") == -1 || chdir("/") == -1) {
+    close(descriptor);
+    return ERROR_ROOTFS_ENTER;
+  }
+  return close(descriptor) == 0 ? ERROR_NONE : ERROR_ROOTFS_ENTER;
+}
+
+/** Complete child setup, stop for START, and execute the configured program. */
+static _Noreturn void run_child(char *const arguments[], int rootfs,
+                                int error_descriptor) {
+  enum error_code error = enter_rootfs(rootfs);
+
+  if (error)
+    fail_child(error_descriptor, error);
+  if (raise(SIGSTOP) != 0)
+    fail_child(error_descriptor, ERROR_PROCESS_CREATE);
+  execvp(arguments[0], arguments);
+  _exit(127);
+}
 
 /** Read monotonic time in milliseconds for bounded delivery deadlines. */
 static int64_t now_ms(void) {
@@ -184,28 +241,45 @@ enum error_code check_process(const struct process_identity *process,
   return ERROR_NONE;
 }
 
-enum error_code create_process(char *const arguments[],
+enum error_code create_process(char *const arguments[], const char *rootfs,
                                struct process_identity *process) {
+  int error_channel[2];
+  int root_descriptor;
   enum error_code error;
   bool zombie;
   pid_t child;
 
-  if (arguments == NULL || arguments[0] == NULL || process == NULL)
+  if (arguments == NULL || arguments[0] == NULL || rootfs == NULL ||
+      process == NULL)
     return ERROR_INVALID_ARGUMENT;
-  child = fork();
-  if (child == -1)
-    return ERROR_PROCESS_CREATE;
-  if (child == 0) {
-    if (raise(SIGSTOP) != 0)
-      _exit(126);
-    execvp(arguments[0], arguments);
-    _exit(127);
+  root_descriptor =
+      open(rootfs, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  if (root_descriptor == -1)
+    return ERROR_ROOTFS_ENTER;
+  error = open_error_channel(error_channel);
+  if (error) {
+    close(root_descriptor);
+    return error;
   }
+  child = fork();
+  if (child == -1) {
+    close(root_descriptor);
+    close(error_channel[0]);
+    close(error_channel[1]);
+    return ERROR_PROCESS_CREATE;
+  }
+  if (child == 0) {
+    close(error_channel[0]);
+    run_child(arguments, root_descriptor, error_channel[1]);
+  }
+  close(root_descriptor);
+  close(error_channel[1]);
   error = wait_stopped(child);
   if (error) {
     terminate_child(child);
-    return error;
+    return read_child_error(error_channel[0], error);
   }
+  close(error_channel[0]);
   process->id = child;
   error = read_process(child, &process->started_at, &zombie);
   if (error) {

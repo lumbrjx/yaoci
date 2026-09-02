@@ -1,5 +1,3 @@
-#define _POSIX_C_SOURCE 200809L
-
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,15 +64,15 @@ enum error_code capture_config(const oci_config *config) {
 
   if (debug_capture_path == NULL)
     return ERROR_NONE;
-  error = make_oci_json(config, &json);
+  error = make_config_json(config, &json);
   if (error)
     return error;
   stream = fopen(debug_capture_path, "a");
   if (stream == NULL) {
-    free_oci_json(json);
+    free_config_json(json);
     return ERROR_CONFIG_CAPTURE;
   }
   fprintf(stream, "OCI configuration:\n%s\n", json);
-  free_oci_json(json);
+  free_config_json(json);
   return fclose(stream) == 0 ? ERROR_NONE : ERROR_CONFIG_CAPTURE;
 }

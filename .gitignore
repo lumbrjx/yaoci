@@ -3,3 +3,4 @@
 *.d
 *.gcda
 *.gcno
+*.local.md
