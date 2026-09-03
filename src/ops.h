@@ -1,11 +1,12 @@
 #ifndef YAOCI_OPS_H
 #define YAOCI_OPS_H
 
-#include "process.h"
 #include "yaoci/errors.h"
+#include "yaoci/process.h"
 
-/** Create a stopped process inside rootfs and verify its identity. */
-enum error_code create_process(char *const arguments[], const char *rootfs,
+/** Create a configured, stopped process inside rootfs and verify its identity. */
+enum error_code create_process(struct process_settings settings,
+                               const char *rootfs,
                                struct process_identity *process);
 
 /** Continue a process after verifying that its identity still matches. */

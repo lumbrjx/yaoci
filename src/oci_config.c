@@ -147,10 +147,15 @@ enum error_code resolve_rootfs(const char *bundle, const oci_config *config,
   return S_ISDIR(metadata.st_mode) ? ERROR_NONE : ERROR_ROOTFS_NOT_DIRECTORY;
 }
 
-char *const *config_args(const oci_config *config) {
+struct process_settings config_process(const oci_config *config) {
+  struct process_settings settings = {0};
+
   if (config == NULL || config->process == NULL)
-    return NULL;
-  return config->process->args;
+    return settings;
+  settings.arguments = config->process->args;
+  settings.environment = config->process->env;
+  settings.directory = config->process->cwd;
+  return settings;
 }
 
 enum error_code make_config_json(const oci_config *config, char **json) {

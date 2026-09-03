@@ -6,6 +6,7 @@
 #include <ocispec/runtime_spec_schema_config_schema.h>
 
 #include "yaoci/errors.h"
+#include "yaoci/process.h"
 
 typedef runtime_spec_schema_config_schema oci_config;
 
@@ -35,8 +36,8 @@ const char *config_rootfs(const oci_config *config);
 enum error_code resolve_rootfs(const char *bundle, const oci_config *config,
                                char path[PATH_MAX]);
 
-/** Return the validated process argument vector owned by config. */
-char *const *config_args(const oci_config *config);
+/** Return borrowed settings for the configured process. */
+struct process_settings config_process(const oci_config *config);
 
 /** Serialize config to an allocated JSON string. */
 enum error_code make_config_json(const oci_config *config, char **json);

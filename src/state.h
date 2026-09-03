@@ -3,7 +3,7 @@
 
 #include <stdbool.h>
 
-#include "process.h"
+#include "yaoci/process.h"
 #include "yaoci/errors.h"
 
 #define CONTAINER_STATE_TEXT_MAX 4096

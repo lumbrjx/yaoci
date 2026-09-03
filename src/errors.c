@@ -39,6 +39,8 @@ const char *error_message(enum error_code code) {
     return "process.args must contain an executable";
   case ERROR_PROCESS_CWD_NOT_ABSOLUTE:
     return "process.cwd must be an absolute path";
+  case ERROR_PROCESS_CWD:
+    return "cannot enter the configured process directory";
   case ERROR_NON_LINUX_CONFIG:
     return "non-Linux OCI configuration is unsupported";
   case ERROR_CONFIG_CAPTURE:

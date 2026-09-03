@@ -27,6 +27,7 @@ static enum error_code create_bundle_process(
     const char *bundle, struct process_identity *process) {
   char rootfs[PATH_MAX];
   oci_config *config = 0;
+  struct process_settings settings;
   enum error_code capture_error;
   enum error_code error;
 
@@ -46,7 +47,8 @@ static enum error_code create_bundle_process(
     free_config(config);
     return error;
   }
-  error = create_process(config_args(config), rootfs, process);
+  settings = config_process(config);
+  error = create_process(settings, rootfs, process);
   free_config(config);
   return error;
 }

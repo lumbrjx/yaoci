@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "logging.h"
@@ -84,6 +85,8 @@ static void test_config_is_loaded(void)
     char expected[PATH_MAX];
     char rootfs[PATH_MAX];
     oci_config *config = NULL;
+    struct process_settings settings;
+
     assert(load_config("tests/fixtures", &config) == ERROR_NONE);
     assert(strcmp(config_version(config), "1.0.2") == 0);
     assert(strcmp(config_rootfs(config), "rootfs") == 0);
@@ -91,6 +94,10 @@ static void test_config_is_loaded(void)
     assert(resolve_rootfs("tests/fixtures", config, rootfs) == ERROR_NONE);
     assert(realpath("tests/fixtures/rootfs", expected) != NULL);
     assert(strcmp(rootfs, expected) == 0);
+    settings = config_process(config);
+    assert(strcmp(settings.arguments[0], "/bin/sh") == 0);
+    assert(strcmp(settings.environment[1], "FIXTURE_VALUE=configured") == 0);
+    assert(strcmp(settings.directory, "/") == 0);
 
     free_config(config);
 }
@@ -149,16 +156,17 @@ static void test_container_state_round_trip(void)
 static void test_process_operations_complete_the_lifecycle(void)
 {
     char *arguments[] = {"/bin/sleep", "30", NULL};
+    struct process_settings settings = {arguments, NULL, "/"};
     struct process_identity process;
     enum process_status status;
 
     if (geteuid() != 0) {
-        assert(create_process(arguments, "/", &process) ==
+        assert(create_process(settings, "/", &process) ==
                ERROR_ROOTFS_ENTER);
         return;
     }
 
-    assert(create_process(arguments, "/", &process) == ERROR_NONE);
+    assert(create_process(settings, "/", &process) == ERROR_NONE);
     assert(check_process(&process, &status) == ERROR_NONE);
     assert(status == PROCESS_ALIVE);
     assert(start_process(&process) == ERROR_NONE);
@@ -174,13 +182,14 @@ static void test_process_enters_rootfs(void)
     char observed_root[PATH_MAX];
     char expected_root[PATH_MAX];
     char *arguments[] = {"/not-started", NULL};
+    struct process_settings settings = {arguments, NULL, "/"};
     struct process_identity process;
     ssize_t length;
 
     if (geteuid() != 0)
         return;
     assert(mkdtemp(temporary_root) != NULL);
-    assert(create_process(arguments, temporary_root, &process) == ERROR_NONE);
+    assert(create_process(settings, temporary_root, &process) == ERROR_NONE);
     assert(snprintf(process_root, sizeof(process_root), "/proc/%lld/root",
                     (long long)process.id) > 0);
     length = readlink(process_root, observed_root, sizeof(observed_root) - 1);
@@ -189,6 +198,77 @@ static void test_process_enters_rootfs(void)
     assert(realpath(temporary_root, expected_root) != NULL);
     assert(strcmp(observed_root, expected_root) == 0);
     assert(terminate_process(&process) == ERROR_NONE);
+    assert(rmdir(temporary_root) == 0);
+}
+
+static void test_missing_process_directory_is_reported(void)
+{
+    char temporary_root[] = "/tmp/yaoci-cwd.XXXXXX";
+    char *arguments[] = {"/not-started", NULL};
+    struct process_settings settings = {arguments, NULL, "/missing"};
+    struct process_identity process;
+
+    if (geteuid() != 0)
+        return;
+    assert(mkdtemp(temporary_root) != NULL);
+    assert(create_process(settings, temporary_root, &process) ==
+           ERROR_PROCESS_CWD);
+    assert(rmdir(temporary_root) == 0);
+}
+
+static void test_process_applies_directory_and_environment(void)
+{
+    const struct timespec pause = {0, 10000000};
+    char temporary_root[] = "/tmp/yaoci-process.XXXXXX";
+    char process_cwd[64];
+    char observed_cwd[PATH_MAX];
+    char result_path[PATH_MAX];
+    char result[PATH_MAX];
+    char *arguments[] = {
+        "/bin/sh", "-c",
+        "test \"$YAOCI_TEST_VALUE\" = configured && "
+        "test \"$PATH\" = /usr/bin:/bin && "
+        "test -z \"${YAOCI_PARENT_ONLY+x}\" && pwd > result",
+        NULL};
+    char *environment[] = {"PATH=/usr/bin:/bin",
+                           "YAOCI_TEST_VALUE=configured", NULL};
+    struct process_settings settings = {arguments, environment, temporary_root};
+    struct process_identity process;
+    enum process_status status = PROCESS_ALIVE;
+    enum error_code error;
+    FILE *stream;
+    ssize_t length;
+    int attempt;
+
+    if (geteuid() != 0)
+        return;
+    assert(mkdtemp(temporary_root) != NULL);
+    assert(setenv("YAOCI_PARENT_ONLY", "not-inherited", 1) == 0);
+    error = create_process(settings, "/", &process);
+    assert(unsetenv("YAOCI_PARENT_ONLY") == 0);
+    assert(error == ERROR_NONE);
+    assert(snprintf(process_cwd, sizeof(process_cwd), "/proc/%lld/cwd",
+                    (long long)process.id) > 0);
+    length = readlink(process_cwd, observed_cwd, sizeof(observed_cwd) - 1);
+    assert(length > 0);
+    observed_cwd[length] = '\0';
+    assert(strcmp(observed_cwd, temporary_root) == 0);
+    assert(start_process(&process) == ERROR_NONE);
+    for (attempt = 0; attempt < 500 && status == PROCESS_ALIVE; attempt++) {
+        assert(check_process(&process, &status) == ERROR_NONE);
+        if (status == PROCESS_ALIVE)
+            assert(nanosleep(&pause, NULL) == 0);
+    }
+    assert(status == PROCESS_GONE);
+    assert(snprintf(result_path, sizeof(result_path), "%s/result",
+                    temporary_root) > 0);
+    stream = fopen(result_path, "r");
+    assert(stream != NULL);
+    assert(fgets(result, sizeof(result), stream) != NULL);
+    assert(fclose(stream) == 0);
+    result[strcspn(result, "\n")] = '\0';
+    assert(strcmp(result, temporary_root) == 0);
+    assert(unlink(result_path) == 0);
     assert(rmdir(temporary_root) == 0);
 }
 
@@ -236,6 +316,8 @@ int main(void)
     test_container_state_round_trip();
     test_process_operations_complete_the_lifecycle();
     test_process_enters_rootfs();
+    test_missing_process_directory_is_reported();
+    test_process_applies_directory_and_environment();
     test_commands_complete_the_container_lifecycle();
     return 0;
 }

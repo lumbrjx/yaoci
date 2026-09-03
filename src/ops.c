@@ -61,16 +61,28 @@ static enum error_code enter_rootfs(int descriptor) {
   return close(descriptor) == 0 ? ERROR_NONE : ERROR_ROOTFS_ENTER;
 }
 
-/** Complete child setup, stop for START, and execute the configured program. */
-static _Noreturn void run_child(char *const arguments[], int rootfs,
-                                int error_descriptor) {
+/** Apply settings that must take effect inside the container rootfs. */
+static enum error_code prepare_child(int rootfs, const char *directory) {
   enum error_code error = enter_rootfs(rootfs);
 
   if (error)
+    return error;
+  return chdir(directory) == 0 ? ERROR_NONE : ERROR_PROCESS_CWD;
+}
+
+/** Complete child setup, stop for START, and execute the configured program. */
+static _Noreturn void run_child(struct process_settings settings, int rootfs,
+                                int error_descriptor) {
+  char *empty_environment[] = {NULL};
+  enum error_code error = prepare_child(rootfs, settings.directory);
+
+  if (error)
     fail_child(error_descriptor, error);
+  environ =
+      settings.environment == NULL ? empty_environment : settings.environment;
   if (raise(SIGSTOP) != 0)
     fail_child(error_descriptor, ERROR_PROCESS_CREATE);
-  execvp(arguments[0], arguments);
+  execvp(settings.arguments[0], settings.arguments);
   _exit(127);
 }
 
@@ -241,7 +253,8 @@ enum error_code check_process(const struct process_identity *process,
   return ERROR_NONE;
 }
 
-enum error_code create_process(char *const arguments[], const char *rootfs,
+enum error_code create_process(struct process_settings settings,
+                               const char *rootfs,
                                struct process_identity *process) {
   int error_channel[2];
   int root_descriptor;
@@ -249,8 +262,8 @@ enum error_code create_process(char *const arguments[], const char *rootfs,
   bool zombie;
   pid_t child;
 
-  if (arguments == NULL || arguments[0] == NULL || rootfs == NULL ||
-      process == NULL)
+  if (settings.arguments == NULL || settings.arguments[0] == NULL ||
+      settings.directory == NULL || rootfs == NULL || process == NULL)
     return ERROR_INVALID_ARGUMENT;
   root_descriptor =
       open(rootfs, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
@@ -270,7 +283,7 @@ enum error_code create_process(char *const arguments[], const char *rootfs,
   }
   if (child == 0) {
     close(error_channel[0]);
-    run_child(arguments, root_descriptor, error_channel[1]);
+    run_child(settings, root_descriptor, error_channel[1]);
   }
   close(root_descriptor);
   close(error_channel[1]);

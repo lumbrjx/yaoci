@@ -3,6 +3,7 @@
   "process": {
     "terminal": false,
     "args": ["/bin/sh"],
+    "env": ["PATH=/usr/bin:/bin", "FIXTURE_VALUE=configured"],
     "cwd": "/"
   },
   "root": {
