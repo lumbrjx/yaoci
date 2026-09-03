@@ -51,6 +51,24 @@ const char *error_message(enum error_code code) {
     return "cannot prepare process standard I/O";
   case ERROR_TERMINAL_UNSUPPORTED:
     return "terminal processes are not supported yet";
+  case ERROR_SOCKET_PATH:
+    return "invalid Unix socket path";
+  case ERROR_SOCKET_CREATE:
+    return "cannot create Unix socket";
+  case ERROR_SOCKET_CONNECT:
+    return "cannot connect Unix socket";
+  case ERROR_SOCKET_ACCEPT:
+    return "cannot accept Unix socket connection";
+  case ERROR_SOCKET_FLAGS:
+    return "cannot configure Unix socket flags";
+  case ERROR_SOCKET_PERMISSIONS:
+    return "cannot set Unix socket permissions";
+  case ERROR_SOCKET_IO:
+    return "Unix socket I/O failed";
+  case ERROR_SOCKET_DESCRIPTOR:
+    return "cannot transfer descriptor through Unix socket";
+  case ERROR_SOCKET_CLOSE:
+    return "cannot close Unix socket";
   case ERROR_NON_LINUX_CONFIG:
     return "non-Linux OCI configuration is unsupported";
   case ERROR_CONFIG_CAPTURE:

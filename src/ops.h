@@ -4,23 +4,20 @@
 #include "yaoci/errors.h"
 #include "yaoci/process.h"
 
-/** Create a configured, stopped process inside rootfs and verify its identity. */
-enum error_code create_process(struct process_settings settings,
-                               const char *rootfs,
-                               struct process_identity *process);
+/** Create a configured, stopped process and return its verified identity. */
+struct process_result create_process(struct process_request request);
 
 /** Continue a process after verifying that its identity still matches. */
-enum error_code start_process(const struct process_identity *process);
+enum error_code start_process(struct process_identity process);
 
 /** Send a named or numeric signal to an identity-checked process. */
-enum error_code signal_process(const struct process_identity *process,
+enum error_code signal_process(struct process_identity process,
                                const char *signal_name);
 
 /** Terminate a process if its persisted identity is still current. */
-enum error_code terminate_process(const struct process_identity *process);
+enum error_code terminate_process(struct process_identity process);
 
 /** Determine whether a persisted process identity is still alive. */
-enum error_code check_process(const struct process_identity *process,
-                              enum process_status *status);
+struct process_check check_process(struct process_identity process);
 
 #endif /* YAOCI_OPS_H */

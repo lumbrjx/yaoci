@@ -1,6 +1,6 @@
 #include <stdio.h>
 
-#include "commands/commands.h"
+#include "commands.h"
 #include "router.h"
 #include "yaoci/runtime.h"
 

@@ -6,6 +6,8 @@
 #include <stdint.h>
 #include <sys/types.h>
 
+#include "yaoci/errors.h"
+
 /** User and groups assigned to a process before it executes. */
 struct user_settings {
   uid_t uid;
@@ -34,6 +36,24 @@ struct process_identity {
 enum process_status {
   PROCESS_ALIVE,
   PROCESS_GONE,
+};
+
+/** Complete input required to create one container process. */
+struct process_request {
+  struct process_settings settings;
+  const char *rootfs;
+};
+
+/** Process creation outcome returned as one value. */
+struct process_result {
+  struct process_identity process;
+  enum error_code error;
+};
+
+/** Process inspection outcome returned as one value. */
+struct process_check {
+  enum process_status status;
+  enum error_code error;
 };
 
 #endif /* YAOCI_PROCESS_H */
