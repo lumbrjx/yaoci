@@ -21,6 +21,7 @@ struct process_settings {
   char **environment;
   const char *directory;
   struct user_settings user;
+  bool terminal;
 };
 
 /** Process ID paired with the kernel marker that identifies its lifetime. */

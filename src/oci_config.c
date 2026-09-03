@@ -155,6 +155,7 @@ struct process_settings config_process(const oci_config *config) {
   settings.arguments = config->process->args;
   settings.environment = config->process->env;
   settings.directory = config->process->cwd;
+  settings.terminal = config->process->terminal;
   if (config->process->user != NULL) {
     settings.user.uid = config->process->user->uid;
     settings.user.gid = config->process->user->gid;

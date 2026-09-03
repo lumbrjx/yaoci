@@ -1,6 +1,8 @@
 #include <assert.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -104,6 +106,7 @@ static void test_config_is_loaded(void)
     assert(settings.user.group_count == 2);
     assert(settings.user.groups[0] == 34567);
     assert(settings.user.groups[1] == 45678);
+    assert(!settings.terminal);
 
     free_config(config);
 }
@@ -358,6 +361,54 @@ static void test_process_applies_user_and_groups(void)
     assert(terminate_process(&process) == ERROR_NONE);
 }
 
+static void test_terminal_is_rejected(void)
+{
+    char *arguments[] = {"/not-started", NULL};
+    struct process_settings settings = {
+        .arguments = arguments, .directory = "/", .terminal = true};
+    struct process_identity process;
+
+    assert(create_process(settings, "/", &process) ==
+           ERROR_TERMINAL_UNSUPPORTED);
+}
+
+static void test_process_inherits_standard_output(void)
+{
+    char output[64];
+    char *arguments[] = {"/bin/sh", "-c", "printf pipe-ok", NULL};
+    struct process_settings settings = {
+        .arguments = arguments, .directory = "/"};
+    struct process_identity process;
+    struct pollfd ready = {0};
+    int output_pipe[2];
+    int saved_stdout;
+    enum error_code error;
+    ssize_t length;
+
+    if (geteuid() != 0)
+        return;
+    assert(pipe2(output_pipe, O_CLOEXEC) == 0);
+    saved_stdout = dup(STDOUT_FILENO);
+    assert(saved_stdout != -1);
+    assert(dup2(output_pipe[1], STDOUT_FILENO) == STDOUT_FILENO);
+    assert(fcntl(STDOUT_FILENO, F_SETFD, FD_CLOEXEC) == 0);
+    assert(close(output_pipe[1]) == 0);
+    error = create_process(settings, "/", &process);
+    assert(dup2(saved_stdout, STDOUT_FILENO) == STDOUT_FILENO);
+    assert(close(saved_stdout) == 0);
+    assert(error == ERROR_NONE);
+    assert(start_process(&process) == ERROR_NONE);
+    ready.fd = output_pipe[0];
+    ready.events = POLLIN;
+    assert(poll(&ready, 1, 5000) == 1);
+    length = read(output_pipe[0], output, sizeof(output) - 1);
+    assert(length > 0);
+    output[length] = '\0';
+    assert(strcmp(output, "pipe-ok") == 0);
+    assert(close(output_pipe[0]) == 0);
+    assert(terminate_process(&process) == ERROR_NONE);
+}
+
 static void test_commands_complete_the_container_lifecycle(void)
 {
     char temporary_root[] = "/tmp/yaoci-commands.XXXXXX";
@@ -405,6 +456,8 @@ int main(void)
     test_missing_process_directory_is_reported();
     test_process_applies_directory_and_environment();
     test_process_applies_user_and_groups();
+    test_terminal_is_rejected();
+    test_process_inherits_standard_output();
     test_commands_complete_the_container_lifecycle();
     return 0;
 }

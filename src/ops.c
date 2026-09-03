@@ -17,6 +17,37 @@
 #define CHILD_WAIT_POLL_MS 10U
 #define CHILD_REAP_TIMEOUT_MS 100U
 
+/** Keep inherited standard streams open when the child executes. */
+static enum error_code prepare_standard_io(void) {
+  int descriptor;
+  int flags;
+  int mode;
+
+  for (descriptor = STDIN_FILENO; descriptor <= STDERR_FILENO; descriptor++) {
+    flags = fcntl(descriptor, F_GETFD);
+    if (flags == -1 && errno == EBADF) {
+      mode = descriptor == STDIN_FILENO ? O_RDONLY : O_WRONLY;
+      flags = open("/dev/null", mode);
+      if (flags == -1)
+        return ERROR_PROCESS_IO;
+      if (flags != descriptor) {
+        if (dup2(flags, descriptor) == -1) {
+          close(flags);
+          return ERROR_PROCESS_IO;
+        }
+        close(flags);
+      }
+      flags = 0;
+    }
+    if (flags == -1)
+      return ERROR_PROCESS_IO;
+    if ((flags & FD_CLOEXEC) != 0 &&
+        fcntl(descriptor, F_SETFD, flags & ~FD_CLOEXEC) == -1)
+      return ERROR_PROCESS_IO;
+  }
+  return ERROR_NONE;
+}
+
 /** Open a close-on-exec channel for child setup errors. */
 static enum error_code open_error_channel(int descriptors[2]) {
   if (pipe2(descriptors, O_CLOEXEC) == -1)
@@ -283,6 +314,11 @@ enum error_code create_process(struct process_settings settings,
   if (settings.user.configured && settings.user.group_count != 0 &&
       settings.user.groups == NULL)
     return ERROR_INVALID_ARGUMENT;
+  if (settings.terminal)
+    return ERROR_TERMINAL_UNSUPPORTED;
+  error = prepare_standard_io();
+  if (error)
+    return error;
   root_descriptor =
       open(rootfs, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
   if (root_descriptor == -1)

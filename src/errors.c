@@ -47,6 +47,10 @@ const char *error_message(enum error_code code) {
     return "cannot apply the process group ID";
   case ERROR_PROCESS_UID:
     return "cannot apply the process user ID";
+  case ERROR_PROCESS_IO:
+    return "cannot prepare process standard I/O";
+  case ERROR_TERMINAL_UNSUPPORTED:
+    return "terminal processes are not supported yet";
   case ERROR_NON_LINUX_CONFIG:
     return "non-Linux OCI configuration is unsupported";
   case ERROR_CONFIG_CAPTURE:
