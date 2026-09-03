@@ -4,7 +4,12 @@
     "terminal": false,
     "args": ["/bin/sh"],
     "env": ["PATH=/usr/bin:/bin", "FIXTURE_VALUE=configured"],
-    "cwd": "/"
+    "cwd": "/",
+    "user": {
+      "uid": 12345,
+      "gid": 23456,
+      "additionalGids": [34567, 45678]
+    }
   },
   "root": {
     "path": "rootfs"

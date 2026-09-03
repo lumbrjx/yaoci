@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -61,20 +62,34 @@ static enum error_code enter_rootfs(int descriptor) {
   return close(descriptor) == 0 ? ERROR_NONE : ERROR_ROOTFS_ENTER;
 }
 
+/** Replace inherited groups, then apply the primary GID and UID. */
+static enum error_code apply_user(struct user_settings user) {
+  if (!user.configured)
+    return ERROR_NONE;
+  if (setgroups(user.group_count, user.groups) == -1)
+    return ERROR_PROCESS_GROUPS;
+  if (setgid(user.gid) == -1)
+    return ERROR_PROCESS_GID;
+  return setuid(user.uid) == 0 ? ERROR_NONE : ERROR_PROCESS_UID;
+}
+
 /** Apply settings that must take effect inside the container rootfs. */
-static enum error_code prepare_child(int rootfs, const char *directory) {
+static enum error_code prepare_child(int rootfs,
+                                     struct process_settings settings) {
   enum error_code error = enter_rootfs(rootfs);
 
   if (error)
     return error;
-  return chdir(directory) == 0 ? ERROR_NONE : ERROR_PROCESS_CWD;
+  if (chdir(settings.directory) == -1)
+    return ERROR_PROCESS_CWD;
+  return apply_user(settings.user);
 }
 
 /** Complete child setup, stop for START, and execute the configured program. */
 static _Noreturn void run_child(struct process_settings settings, int rootfs,
                                 int error_descriptor) {
   char *empty_environment[] = {NULL};
-  enum error_code error = prepare_child(rootfs, settings.directory);
+  enum error_code error = prepare_child(rootfs, settings);
 
   if (error)
     fail_child(error_descriptor, error);
@@ -264,6 +279,9 @@ enum error_code create_process(struct process_settings settings,
 
   if (settings.arguments == NULL || settings.arguments[0] == NULL ||
       settings.directory == NULL || rootfs == NULL || process == NULL)
+    return ERROR_INVALID_ARGUMENT;
+  if (settings.user.configured && settings.user.group_count != 0 &&
+      settings.user.groups == NULL)
     return ERROR_INVALID_ARGUMENT;
   root_descriptor =
       open(rootfs, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);

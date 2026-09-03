@@ -98,6 +98,12 @@ static void test_config_is_loaded(void)
     assert(strcmp(settings.arguments[0], "/bin/sh") == 0);
     assert(strcmp(settings.environment[1], "FIXTURE_VALUE=configured") == 0);
     assert(strcmp(settings.directory, "/") == 0);
+    assert(settings.user.configured);
+    assert(settings.user.uid == 12345);
+    assert(settings.user.gid == 23456);
+    assert(settings.user.group_count == 2);
+    assert(settings.user.groups[0] == 34567);
+    assert(settings.user.groups[1] == 45678);
 
     free_config(config);
 }
@@ -156,7 +162,8 @@ static void test_container_state_round_trip(void)
 static void test_process_operations_complete_the_lifecycle(void)
 {
     char *arguments[] = {"/bin/sleep", "30", NULL};
-    struct process_settings settings = {arguments, NULL, "/"};
+    struct process_settings settings = {
+        .arguments = arguments, .environment = NULL, .directory = "/"};
     struct process_identity process;
     enum process_status status;
 
@@ -182,7 +189,8 @@ static void test_process_enters_rootfs(void)
     char observed_root[PATH_MAX];
     char expected_root[PATH_MAX];
     char *arguments[] = {"/not-started", NULL};
-    struct process_settings settings = {arguments, NULL, "/"};
+    struct process_settings settings = {
+        .arguments = arguments, .environment = NULL, .directory = "/"};
     struct process_identity process;
     ssize_t length;
 
@@ -205,7 +213,8 @@ static void test_missing_process_directory_is_reported(void)
 {
     char temporary_root[] = "/tmp/yaoci-cwd.XXXXXX";
     char *arguments[] = {"/not-started", NULL};
-    struct process_settings settings = {arguments, NULL, "/missing"};
+    struct process_settings settings = {
+        .arguments = arguments, .environment = NULL, .directory = "/missing"};
     struct process_identity process;
 
     if (geteuid() != 0)
@@ -232,7 +241,9 @@ static void test_process_applies_directory_and_environment(void)
         NULL};
     char *environment[] = {"PATH=/usr/bin:/bin",
                            "YAOCI_TEST_VALUE=configured", NULL};
-    struct process_settings settings = {arguments, environment, temporary_root};
+    struct process_settings settings = {.arguments = arguments,
+                                        .environment = environment,
+                                        .directory = temporary_root};
     struct process_identity process;
     enum process_status status = PROCESS_ALIVE;
     enum error_code error;
@@ -270,6 +281,81 @@ static void test_process_applies_directory_and_environment(void)
     assert(strcmp(result, temporary_root) == 0);
     assert(unlink(result_path) == 0);
     assert(rmdir(temporary_root) == 0);
+}
+
+/** Return whether the current user namespace permits setgroups. */
+static bool groups_can_be_set(void)
+{
+    char setting[16];
+    FILE *stream = fopen("/proc/self/setgroups", "r");
+
+    if (stream == NULL)
+        return true;
+    if (fgets(setting, sizeof(setting), stream) == NULL) {
+        fclose(stream);
+        return false;
+    }
+    assert(fclose(stream) == 0);
+    return strcmp(setting, "deny\n") != 0;
+}
+
+/** Assert the kernel credentials recorded for a stopped process. */
+static void assert_process_user(pid_t process)
+{
+    char path[64];
+    char line[256];
+    unsigned int uid = 0;
+    unsigned int gid = 0;
+    unsigned int first_group = 0;
+    unsigned int second_group = 0;
+    bool found_uid = false;
+    bool found_gid = false;
+    bool found_groups = false;
+    FILE *stream;
+
+    assert(snprintf(path, sizeof(path), "/proc/%lld/status",
+                    (long long)process) > 0);
+    stream = fopen(path, "r");
+    assert(stream != NULL);
+    while (fgets(line, sizeof(line), stream) != NULL) {
+        if (sscanf(line, "Uid: %u", &uid) == 1)
+            found_uid = true;
+        if (sscanf(line, "Gid: %u", &gid) == 1)
+            found_gid = true;
+        if (sscanf(line, "Groups: %u %u", &first_group, &second_group) == 2)
+            found_groups = true;
+    }
+    assert(fclose(stream) == 0);
+    assert(found_uid && uid == 12345);
+    assert(found_gid && gid == 23456);
+    assert(found_groups && first_group == 34567 && second_group == 45678);
+}
+
+static void test_process_applies_user_and_groups(void)
+{
+    char *arguments[] = {"/not-started", NULL};
+    gid_t groups[] = {34567, 45678};
+    struct process_settings settings = {
+        .arguments = arguments,
+        .directory = "/",
+        .user = {.uid = 12345,
+                 .gid = 23456,
+                 .groups = groups,
+                 .group_count = 2,
+                 .configured = true}};
+    struct process_identity process;
+    enum error_code error;
+
+    if (geteuid() != 0)
+        return;
+    error = create_process(settings, "/", &process);
+    if (!groups_can_be_set()) {
+        assert(error == ERROR_PROCESS_GROUPS);
+        return;
+    }
+    assert(error == ERROR_NONE);
+    assert_process_user(process.id);
+    assert(terminate_process(&process) == ERROR_NONE);
 }
 
 static void test_commands_complete_the_container_lifecycle(void)
@@ -318,6 +404,7 @@ int main(void)
     test_process_enters_rootfs();
     test_missing_process_directory_is_reported();
     test_process_applies_directory_and_environment();
+    test_process_applies_user_and_groups();
     test_commands_complete_the_container_lifecycle();
     return 0;
 }

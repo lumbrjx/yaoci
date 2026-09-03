@@ -41,6 +41,12 @@ const char *error_message(enum error_code code) {
     return "process.cwd must be an absolute path";
   case ERROR_PROCESS_CWD:
     return "cannot enter the configured process directory";
+  case ERROR_PROCESS_GROUPS:
+    return "cannot apply supplementary process groups";
+  case ERROR_PROCESS_GID:
+    return "cannot apply the process group ID";
+  case ERROR_PROCESS_UID:
+    return "cannot apply the process user ID";
   case ERROR_NON_LINUX_CONFIG:
     return "non-Linux OCI configuration is unsupported";
   case ERROR_CONFIG_CAPTURE:

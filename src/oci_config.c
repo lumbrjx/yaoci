@@ -155,6 +155,13 @@ struct process_settings config_process(const oci_config *config) {
   settings.arguments = config->process->args;
   settings.environment = config->process->env;
   settings.directory = config->process->cwd;
+  if (config->process->user != NULL) {
+    settings.user.uid = config->process->user->uid;
+    settings.user.gid = config->process->user->gid;
+    settings.user.groups = config->process->user->additional_gids;
+    settings.user.group_count = config->process->user->additional_gids_len;
+    settings.user.configured = true;
+  }
   return settings;
 }
 

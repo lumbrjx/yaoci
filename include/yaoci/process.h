@@ -1,13 +1,26 @@
 #ifndef YAOCI_PROCESS_H
 #define YAOCI_PROCESS_H
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
+#include <sys/types.h>
+
+/** User and groups assigned to a process before it executes. */
+struct user_settings {
+  uid_t uid;
+  gid_t gid;
+  gid_t *groups;
+  size_t group_count;
+  bool configured;
+};
 
 /** Borrowed settings used to prepare and execute a process. */
 struct process_settings {
   char **arguments;
   char **environment;
   const char *directory;
+  struct user_settings user;
 };
 
 /** Process ID paired with the kernel marker that identifies its lifetime. */
