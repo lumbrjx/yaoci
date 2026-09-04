@@ -53,6 +53,10 @@ const char *error_message(enum error_code code) {
     return "cannot create terminal";
   case ERROR_TERMINAL_CLOSE:
     return "cannot close terminal";
+  case ERROR_NAMESPACE_UNSUPPORTED:
+    return "requested namespace is not supported yet";
+  case ERROR_NAMESPACE_CREATE:
+    return "cannot create requested namespace";
   case ERROR_SOCKET_PATH:
     return "invalid Unix socket path";
   case ERROR_SOCKET_CREATE:

@@ -10,6 +10,7 @@
 #include <ocispec/runtime_spec_schema_config_schema.h>
 
 #include "yaoci/oci_config.h"
+#include "namespace_manager.h"
 
 enum error_code load_config(const char *bundle, oci_config **config) {
   char *parse_error = NULL;
@@ -156,6 +157,30 @@ struct process_settings config_process(const oci_config *config) {
   settings.environment = config->process->env;
   settings.directory = config->process->cwd;
   settings.terminal = config->process->terminal;
+  if (config->linux != NULL) {
+    size_t index;
+
+    for (index = 0; index < config->linux->namespaces_len; index++) {
+      const char *type = config->linux->namespaces[index]->type;
+
+      if (strcmp(type, "mount") == 0)
+        settings.namespaces |= PROCESS_NAMESPACE_MOUNT;
+      else if (strcmp(type, "uts") == 0)
+        settings.namespaces |= PROCESS_NAMESPACE_UTS;
+      else if (strcmp(type, "ipc") == 0)
+        settings.namespaces |= PROCESS_NAMESPACE_IPC;
+      else if (strcmp(type, "network") == 0)
+        settings.namespaces |= PROCESS_NAMESPACE_NETWORK;
+      else if (strcmp(type, "cgroup") == 0)
+        settings.namespaces |= PROCESS_NAMESPACE_CGROUP;
+      else if (strcmp(type, "time") == 0)
+        settings.namespaces |= PROCESS_NAMESPACE_TIME;
+      else if (strcmp(type, "pid") == 0)
+        settings.namespaces |= PROCESS_NAMESPACE_PID;
+      else if (strcmp(type, "user") == 0)
+        settings.namespaces |= PROCESS_NAMESPACE_USER;
+    }
+  }
   if (config->process->user != NULL) {
     settings.user.uid = config->process->user->uid;
     settings.user.gid = config->process->user->gid;

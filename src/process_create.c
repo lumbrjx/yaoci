@@ -1,13 +1,20 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#define CHILD_STACK_SIZE (1024U * 1024U)
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdlib.h>
-#include <sys/types.h>
 #include <sys/ioctl.h>
+#include <sys/types.h>
 #include <termios.h>
 #include <unistd.h>
 
+#include "namespace_manager.h"
 #include "ops.h"
 #include "process_kernel.h"
 #include "pty_manager.h"
@@ -27,6 +34,12 @@ struct child_handoff {
   int error_channel;
   int terminal_master;
   enum error_code error;
+};
+
+/** Inputs copied into a clone child before it enters its new namespace. */
+struct clone_child {
+  struct process_request request;
+  struct creation_files files;
 };
 
 /** Keep inherited standard streams open when the child executes. */
@@ -145,6 +158,9 @@ static _Noreturn void run_child(struct process_settings settings, int rootfs,
 
   if (terminal_master >= 0)
     close(terminal_master);
+  error = enter_namespaces(settings.namespaces);
+  if (error)
+    fail_child(error_descriptor, error);
   if (settings.terminal)
     error = attach_terminal(terminal_slave);
   else
@@ -154,12 +170,22 @@ static _Noreturn void run_child(struct process_settings settings, int rootfs,
 
   if (error)
     fail_child(error_descriptor, error);
-  environ = settings.environment == NULL ? empty_environment
-                                         : settings.environment;
+  environ =
+      settings.environment == NULL ? empty_environment : settings.environment;
   if (raise(SIGSTOP) != 0)
     fail_child(error_descriptor, ERROR_PROCESS_CREATE);
   execvp(settings.arguments[0], settings.arguments);
   _exit(127);
+}
+
+/** Start the child setup callback used by clone(). */
+static int run_cloned_child(void *argument) {
+  struct clone_child *child = argument;
+
+  close(child->files.errors[0]);
+  run_child(child->request.settings, child->files.rootfs,
+            child->files.errors[1], child->files.terminal_master,
+            child->files.terminal_slave);
 }
 
 /** Validate one process creation request before acquiring resources. */
@@ -233,16 +259,25 @@ static struct creation_files open_creation_files(const char *rootfs,
 
 /** Fork the child and return the parent's error endpoint. */
 static struct child_handoff launch_process(struct process_request request,
-                                           struct creation_files files) {
+                                           struct creation_files files,
+                                           char *stack, size_t stack_size) {
   struct child_handoff handoff = {-1, -1, -1, ERROR_NONE};
+  struct clone_child child = {request, files};
 
-  handoff.child = fork();
+  if (request.settings.namespaces & PROCESS_NAMESPACE_PID) {
+    handoff.child = clone(
+        run_cloned_child, stack + stack_size,
+        namespace_clone_flags(request.settings.namespaces) | SIGCHLD, &child);
+  } else {
+    handoff.child = fork();
+  }
   if (handoff.child == -1) {
     close_creation_files(files);
     handoff.error = ERROR_PROCESS_CREATE;
     return handoff;
   }
-  if (handoff.child == 0) {
+  if (handoff.child == 0 &&
+      !(request.settings.namespaces & PROCESS_NAMESPACE_PID)) {
     close(files.errors[0]);
     run_child(request.settings, files.rootfs, files.errors[1],
               files.terminal_master, files.terminal_slave);
@@ -284,6 +319,7 @@ struct process_result create_process(struct process_request request) {
   struct process_result result = {0};
   struct creation_files files;
   struct child_handoff handoff;
+  char child_stack[CHILD_STACK_SIZE];
 
   result.error = validate_request(request);
   if (result.error)
@@ -293,7 +329,7 @@ struct process_result create_process(struct process_request request) {
     result.error = files.error;
     return result;
   }
-  handoff = launch_process(request, files);
+  handoff = launch_process(request, files, child_stack, sizeof(child_stack));
   if (handoff.error) {
     result.error = handoff.error;
     return result;
