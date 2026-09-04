@@ -7,7 +7,7 @@ int parse_create_options(int argc, char *argv[], struct create_options *options,
                          const char **error) {
   static const struct option long_options[] = {
       {"bundle", required_argument, NULL, 'b'},
-      {"console-socket", required_argument, NULL, 1},
+      {"console-socket", required_argument, NULL, 'c'},
       {"pidfd-socket", required_argument, NULL, 1},
       {"pid-file", required_argument, NULL, 1},
       {"no-pivot", no_argument, NULL, 1},
@@ -21,13 +21,17 @@ int parse_create_options(int argc, char *argv[], struct create_options *options,
   options->container_id = NULL;
   opterr = 0;
   optind = 1;
-  while ((option = getopt_long(argc, argv, "b:", long_options, NULL)) != -1) {
-    if (option == 'b') {
+  while ((option = getopt_long(argc, argv, "b:c:", long_options, NULL)) != -1) {
+    if (option == 'b' || option == 'c') {
       if (optarg[0] == '\0') {
-        *error = "--bundle requires a path";
+        *error = option == 'b' ? "--bundle requires a path"
+                               : "--console-socket requires a path";
         return -1;
       }
-      options->bundle = optarg;
+      if (option == 'b')
+        options->bundle = optarg;
+      else
+        options->console_socket = optarg;
     } else if (option != 1) {
       *error = "unknown option";
       return -1;

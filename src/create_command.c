@@ -3,6 +3,8 @@
 #include "command.h"
 #include "logging.h"
 #include "ops.h"
+#include "pty_manager.h"
+#include "socket_manager.h"
 #include "yaoci/oci_config.h"
 
 /** Terminate a partially created container and report its primary error. */
@@ -13,6 +15,33 @@ static int cancel_create(struct process_identity process,
   if (cleanup_error)
     log_command_error("create cleanup", cleanup_error);
   return fail_command("create", error);
+}
+
+/** Deliver a terminal master to the requested console socket. */
+static enum error_code deliver_terminal(int *master, const char *path) {
+  struct socket_result connection;
+  enum error_code error;
+
+  if (*master < 0)
+    return ERROR_NONE;
+  if (path == NULL) {
+    pty_close(*master);
+    *master = -1;
+    return ERROR_INVALID_ARGUMENT;
+  }
+  connection = socket_connect((struct socket_options){.path = path});
+  if (connection.error) {
+    pty_close(*master);
+    *master = -1;
+    return connection.error;
+  }
+  error = socket_send_descriptor(connection.socket, *master);
+  if (socket_close(connection.socket) && !error)
+    error = ERROR_SOCKET_CLOSE;
+  if (pty_close(*master) && !error)
+    error = ERROR_TERMINAL_CLOSE;
+  *master = -1;
+  return error;
 }
 
 /** Create a stopped process from a validated bundle configuration. */
@@ -53,6 +82,10 @@ int create_command(const struct global_options *global,
 
   if (created.error)
     return fail_command("create", created.error);
+  error = deliver_terminal(&created.terminal_master,
+                           options->console_socket);
+  if (error)
+    return cancel_create(created.process, error);
   error = init_state(&state, options->container_id, options->bundle,
                      created.process);
   if (!error)

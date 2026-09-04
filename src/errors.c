@@ -49,8 +49,10 @@ const char *error_message(enum error_code code) {
     return "cannot apply the process user ID";
   case ERROR_PROCESS_IO:
     return "cannot prepare process standard I/O";
-  case ERROR_TERMINAL_UNSUPPORTED:
-    return "terminal processes are not supported yet";
+  case ERROR_TERMINAL_CREATE:
+    return "cannot create terminal";
+  case ERROR_TERMINAL_CLOSE:
+    return "cannot close terminal";
   case ERROR_SOCKET_PATH:
     return "invalid Unix socket path";
   case ERROR_SOCKET_CREATE:

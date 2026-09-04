@@ -27,6 +27,7 @@ struct global_options {
 struct create_options {
   const char *bundle;
   const char *container_id;
+  const char *console_socket;
 };
 
 struct start_options {

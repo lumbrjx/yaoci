@@ -226,14 +226,23 @@ static void test_process_applies_user_and_groups(void)
     assert(terminate_process(created.process) == ERROR_NONE);
 }
 
-static void test_terminal_is_rejected(void)
+static void test_terminal_process_is_created(void)
 {
     char *arguments[] = {"/not-started", NULL};
     struct process_settings settings = {
         .arguments = arguments, .directory = "/", .terminal = true};
     struct process_request request = {settings, "/"};
+    struct process_result created;
 
-    assert(create_process(request).error == ERROR_TERMINAL_UNSUPPORTED);
+    created = create_process(request);
+    if (geteuid() != 0) {
+        assert(created.error == ERROR_ROOTFS_ENTER);
+        return;
+    }
+    assert(created.error == ERROR_NONE);
+    assert(created.terminal_master >= 0);
+    assert(terminate_process(created.process) == ERROR_NONE);
+    assert(close(created.terminal_master) == 0);
 }
 
 static void test_process_inherits_standard_output(void)
@@ -280,7 +289,6 @@ void test_process_suite(void)
     test_missing_process_directory_is_reported();
     test_process_applies_directory_and_environment();
     test_process_applies_user_and_groups();
-    test_terminal_is_rejected();
+    test_terminal_process_is_created();
     test_process_inherits_standard_output();
 }
-

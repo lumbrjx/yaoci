@@ -4,15 +4,20 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <sys/types.h>
+#include <sys/ioctl.h>
+#include <termios.h>
 #include <unistd.h>
 
 #include "ops.h"
 #include "process_kernel.h"
+#include "pty_manager.h"
 
 /** Descriptors acquired before forking a container process. */
 struct creation_files {
   int rootfs;
   int errors[2];
+  int terminal_master;
+  int terminal_slave;
   enum error_code error;
 };
 
@@ -20,6 +25,7 @@ struct creation_files {
 struct child_handoff {
   pid_t child;
   int error_channel;
+  int terminal_master;
   enum error_code error;
 };
 
@@ -115,11 +121,36 @@ static enum error_code prepare_child(int rootfs,
   return apply_user(settings.user);
 }
 
+/** Attach the PTY slave to the child standard streams. */
+static enum error_code attach_terminal(int slave) {
+  int descriptor;
+
+  if (setsid() == -1 || ioctl(slave, TIOCSCTTY, 0) == -1)
+    return ERROR_PROCESS_IO;
+  for (descriptor = STDIN_FILENO; descriptor <= STDERR_FILENO; descriptor++) {
+    if (dup2(slave, descriptor) == -1)
+      return ERROR_PROCESS_IO;
+  }
+  if (slave > STDERR_FILENO && close(slave) == -1)
+    return ERROR_PROCESS_IO;
+  return ERROR_NONE;
+}
+
 /** Complete child setup, stop for start, and execute the program. */
 static _Noreturn void run_child(struct process_settings settings, int rootfs,
-                                int error_descriptor) {
+                                int error_descriptor, int terminal_master,
+                                int terminal_slave) {
   char *empty_environment[] = {NULL};
-  enum error_code error = prepare_child(rootfs, settings);
+  enum error_code error;
+
+  if (terminal_master >= 0)
+    close(terminal_master);
+  if (settings.terminal)
+    error = attach_terminal(terminal_slave);
+  else
+    error = prepare_child(rootfs, settings);
+  if (!error)
+    error = settings.terminal ? prepare_child(rootfs, settings) : ERROR_NONE;
 
   if (error)
     fail_child(error_descriptor, error);
@@ -141,59 +172,98 @@ static enum error_code validate_request(struct process_request request) {
   if (settings.user.configured && settings.user.group_count != 0 &&
       settings.user.groups == NULL)
     return ERROR_INVALID_ARGUMENT;
-  return settings.terminal ? ERROR_TERMINAL_UNSUPPORTED : ERROR_NONE;
+  return ERROR_NONE;
 }
 
-/** Acquire the rootfs and child-error channel. */
-static struct creation_files open_creation_files(const char *rootfs) {
-  struct creation_files files = {-1, {-1, -1}, ERROR_NONE};
+/** Open the configured rootfs directory for the child. */
+static int open_rootfs(const char *path) {
+  return open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+}
+
+/** Open the close-on-exec channel used to report child setup errors. */
+static enum error_code open_error_pipe(int descriptors[2]) {
+  return pipe2(descriptors, O_CLOEXEC) == -1 ? ERROR_PROCESS_CREATE
+                                             : ERROR_NONE;
+}
+
+/** Add a PTY pair to the resources needed by a terminal child. */
+static enum error_code open_terminal(struct creation_files *files) {
+  struct pty_pair pair = pty_open();
+
+  if (pair.error)
+    return pair.error;
+  files->terminal_master = pair.master;
+  files->terminal_slave = pair.slave;
+  return ERROR_NONE;
+}
+
+/** Close every resource acquired before forking. */
+static void close_creation_files(struct creation_files files) {
+  close(files.rootfs);
+  close(files.errors[0]);
+  close(files.errors[1]);
+  pty_close(files.terminal_master);
+  pty_close(files.terminal_slave);
+}
+
+/** Acquire standard I/O, rootfs, error reporting, and optional terminal. */
+static struct creation_files open_creation_files(const char *rootfs,
+                                                 bool terminal) {
+  struct creation_files files = {-1, {-1, -1}, -1, -1, ERROR_NONE};
 
   files.error = prepare_standard_io();
   if (files.error)
     return files;
-  files.rootfs = open(rootfs, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  files.rootfs = open_rootfs(rootfs);
   if (files.rootfs == -1) {
     files.error = ERROR_ROOTFS_ENTER;
     return files;
   }
-  if (pipe2(files.errors, O_CLOEXEC) == -1) {
-    close(files.rootfs);
-    files.error = ERROR_PROCESS_CREATE;
+  files.error = open_error_pipe(files.errors);
+  if (files.error) {
+    close_creation_files(files);
+    return files;
   }
+  if (terminal)
+    files.error = open_terminal(&files);
+  if (files.error)
+    close_creation_files(files);
   return files;
 }
 
 /** Fork the child and return the parent's error endpoint. */
 static struct child_handoff launch_process(struct process_request request,
                                            struct creation_files files) {
-  struct child_handoff handoff = {-1, -1, ERROR_NONE};
+  struct child_handoff handoff = {-1, -1, -1, ERROR_NONE};
 
   handoff.child = fork();
   if (handoff.child == -1) {
-    close(files.rootfs);
-    close(files.errors[0]);
-    close(files.errors[1]);
+    close_creation_files(files);
     handoff.error = ERROR_PROCESS_CREATE;
     return handoff;
   }
   if (handoff.child == 0) {
     close(files.errors[0]);
-    run_child(request.settings, files.rootfs, files.errors[1]);
+    run_child(request.settings, files.rootfs, files.errors[1],
+              files.terminal_master, files.terminal_slave);
   }
   close(files.rootfs);
   close(files.errors[1]);
+  pty_close(files.terminal_slave);
   handoff.error_channel = files.errors[0];
+  handoff.terminal_master = files.terminal_master;
   return handoff;
 }
 
 /** Confirm the stopped child and return its stable identity. */
 static struct process_result confirm_process(struct child_handoff handoff) {
-  struct process_result result = {0};
+  struct process_result result = {.terminal_master = handoff.terminal_master};
   struct process_observation observed;
 
   result.error = wait_process_stopped(handoff.child);
   if (result.error) {
     terminate_child_process(handoff.child);
+    pty_close(handoff.terminal_master);
     result.error = read_child_error(handoff.error_channel, result.error);
     return result;
   }
@@ -203,6 +273,7 @@ static struct process_result confirm_process(struct child_handoff handoff) {
   result.error = observed.error;
   if (result.error || observed.zombie) {
     terminate_child_process(handoff.child);
+    pty_close(handoff.terminal_master);
     if (!result.error)
       result.error = ERROR_PROCESS_CREATE;
   }
@@ -217,7 +288,7 @@ struct process_result create_process(struct process_request request) {
   result.error = validate_request(request);
   if (result.error)
     return result;
-  files = open_creation_files(request.rootfs);
+  files = open_creation_files(request.rootfs, request.settings.terminal);
   if (files.error) {
     result.error = files.error;
     return result;

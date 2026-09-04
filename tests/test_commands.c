@@ -26,7 +26,8 @@ static void test_commands_complete_the_container_lifecycle(void)
     char temporary_root[] = "/tmp/yaoci-commands.XXXXXX";
     char debug_path[PATH_MAX];
     struct global_options global = {0};
-    struct create_options create = {"tests/fixtures/sleep", "command-test"};
+    struct create_options create = {
+        .bundle = "tests/fixtures/sleep", .container_id = "command-test"};
     struct start_options start = {"command-test"};
     struct kill_options kill = {"command-test", "TERM"};
     struct delete_options delete = {"command-test", false};
@@ -58,4 +59,3 @@ void test_command_suite(void)
 {
     test_commands_complete_the_container_lifecycle();
 }
-

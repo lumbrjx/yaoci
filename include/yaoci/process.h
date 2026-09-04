@@ -47,6 +47,7 @@ struct process_request {
 /** Process creation outcome returned as one value. */
 struct process_result {
   struct process_identity process;
+  int terminal_master;
   enum error_code error;
 };
 
