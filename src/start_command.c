@@ -1,5 +1,16 @@
 #include "command.h"
+#include "logging.h"
 #include "ops.h"
+
+/** Undo a started process while preserving the state-write error. */
+static int rollback_start(struct process_identity process,
+                          enum error_code error) {
+  enum error_code cleanup = terminate_process(process);
+
+  if (cleanup)
+    log_command_error("start cleanup", cleanup);
+  return fail_command("start", error);
+}
 
 int start_command(const struct global_options *global,
                   const struct start_options *options) {
@@ -16,5 +27,5 @@ int start_command(const struct global_options *global,
     return fail_command("start", error);
   state.status = CONTAINER_RUNNING;
   error = save_state(global->root, &state);
-  return error ? fail_command("start", error) : 0;
+  return error ? rollback_start(state.process, error) : 0;
 }
