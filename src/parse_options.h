@@ -1,7 +1,7 @@
 #ifndef YAOCI_PARSE_OPTIONS_H
 #define YAOCI_PARSE_OPTIONS_H
 
-#include "commands.h"
+#include "cmd.h"
 
 /** Parse create command arguments. */
 int parse_create_options(int argc, char *argv[], struct create_options *options,

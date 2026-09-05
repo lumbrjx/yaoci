@@ -13,7 +13,7 @@
 #include "logging.h"
 #include "ops.h"
 #include "parse.h"
-#include "socket_manager.h"
+#include "yaoci/dp.h"
 #include "state.h"
 #include "yaoci/errors.h"
 #include "yaoci/oci_config.h"
@@ -40,22 +40,52 @@ static void test_commands_complete_the_container_lifecycle(void)
     assert(mkdir(debug_path, 0700) == 0);
     global.root = temporary_root;
     if (geteuid() != 0) {
-        assert(create_command(&global, &create) == 125);
+        assert(cmd_create(&global, &create) == 125);
         assert(rmdir(debug_path) == 0);
         assert(rmdir(temporary_root) == 0);
         return;
     }
-    assert(create_command(&global, &create) == 0);
-    assert(start_command(&global, &start) == 0);
-    assert(delete_command(&global, &delete) == 125);
-    assert(kill_command(&global, &kill) == 0);
+    assert(cmd_create(&global, &create) == 0);
+    assert(cmd_start(&global, &start) == 0);
+    assert(cmd_delete(&global, &delete) == 125);
+    assert(cmd_kill(&global, &kill) == 0);
     delete.force = true;
-    assert(delete_command(&global, &delete) == 0);
+    assert(cmd_delete(&global, &delete) == 0);
     assert(rmdir(debug_path) == 0);
+    assert(rmdir(temporary_root) == 0);
+}
+
+static void test_start_keeps_failed_execution_out_of_running_state(void)
+{
+    char temporary_root[] = "/tmp/yaoci-start-failure.XXXXXX";
+    char *arguments[] = {"/yaoci-executable-that-does-not-exist", NULL};
+    struct process_settings settings = {
+        .arguments = arguments, .directory = "/"};
+    struct process_request request = {settings, "/"};
+    struct global_options global = {0};
+    struct start_options start = {"failed-start"};
+    struct process_result created;
+    struct container_state state;
+
+    if (geteuid() != 0)
+        return;
+    assert(mkdtemp(temporary_root) != NULL);
+    global.root = temporary_root;
+    created = create_process(request);
+    assert(created.error == ERROR_NONE);
+    assert(init_state(&state, start.container_id, "/tmp/bundle",
+                      created.process, created.execution_channel) ==
+           ERROR_NONE);
+    assert(add_state(global.root, &state) == ERROR_NONE);
+    assert(cmd_start(&global, &start) == 125);
+    assert(load_state(global.root, start.container_id, &state) == ERROR_NONE);
+    assert(state.status == CONTAINER_STOPPED);
+    assert(remove_state(global.root, start.container_id) == ERROR_NONE);
     assert(rmdir(temporary_root) == 0);
 }
 
 void test_command_suite(void)
 {
     test_commands_complete_the_container_lifecycle();
+    test_start_keeps_failed_execution_out_of_running_state();
 }

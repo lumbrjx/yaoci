@@ -6,6 +6,7 @@
 
 #include "ops.h"
 #include "process_kernel.h"
+#include "yaoci/dp.h"
 
 /** Resolve supported signal syntax into a POSIX signal number. */
 static enum error_code signal_number(const char *name, int *number) {
@@ -61,14 +62,15 @@ struct process_check check_process(struct process_identity process) {
   return result;
 }
 
-enum error_code start_process(struct process_identity process) {
+enum error_code start_process(struct process_identity process,
+                              int execution_channel) {
   struct process_check check = check_process(process);
 
   if (check.error)
     return check.error;
   if (check.status == PROCESS_GONE)
     return ERROR_PROCESS_NOT_FOUND;
-  return kill(process.id, SIGCONT) == 0 ? ERROR_NONE : ERROR_PROCESS_START;
+  return dp_resume_process(process.id, execution_channel, 5000U);
 }
 
 enum error_code signal_process(struct process_identity process,
@@ -85,7 +87,7 @@ enum error_code signal_process(struct process_identity process,
     return check.error;
   if (check.status == PROCESS_GONE)
     return ERROR_PROCESS_NOT_FOUND;
-  return kill(process.id, number) == 0 ? ERROR_NONE : ERROR_PROCESS_SIGNAL;
+  return dp_signal(process.id, number);
 }
 
 enum error_code terminate_process(struct process_identity process) {

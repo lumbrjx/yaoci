@@ -17,10 +17,11 @@ static enum error_code set_text(char *destination, size_t capacity,
 
 enum error_code init_state(struct container_state *state,
                            const char *container_id, const char *bundle,
-                           struct process_identity process) {
+                           struct process_identity process,
+                           int execution_channel) {
   enum error_code error;
 
-  if (state == NULL)
+  if (state == NULL || execution_channel < 0)
     return ERROR_INVALID_ARGUMENT;
   memset(state, 0, sizeof(*state));
   error = set_text(state->id, sizeof(state->id), container_id);
@@ -29,6 +30,7 @@ enum error_code init_state(struct container_state *state,
   if (error)
     return error;
   state->process = process;
+  state->execution_channel = execution_channel;
   state->status = CONTAINER_CREATED;
   return ERROR_NONE;
 }

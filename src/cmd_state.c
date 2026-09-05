@@ -1,7 +1,7 @@
-#include "command.h"
+#include "cmd_support.h"
 #include "output.h"
 
-int state_command(const struct global_options *global,
+int cmd_state(const struct global_options *global,
                   const struct state_options *options) {
   struct container_state state;
   enum error_code error =

@@ -1,7 +1,7 @@
 #ifndef YAOCI_COMMAND_PARSE_H
 #define YAOCI_COMMAND_PARSE_H
 
-#include "commands.h"
+#include "cmd.h"
 
 /*
  * Parse the complete yaoci command line into request. On failure, error

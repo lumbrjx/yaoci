@@ -10,11 +10,11 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#include "socket_manager.h"
+#include "yaoci/dp.h"
 
 /** Return an invalid handle suitable for an error result. */
-static struct local_socket empty_socket(void) {
-  struct local_socket socket = {.descriptor = -1};
+static struct dp_socket empty_socket(void) {
+  struct dp_socket socket = {.descriptor = -1};
 
   return socket;
 }
@@ -35,9 +35,9 @@ static enum error_code make_address(const char *path,
   return ERROR_NONE;
 }
 
-struct socket_result socket_set_nonblocking(struct local_socket socket,
+struct dp_socket_result dp_socket_set_nonblocking(struct dp_socket socket,
                                             bool enabled) {
-  struct socket_result result = {.socket = socket};
+  struct dp_socket_result result = {.socket = socket};
   int flags = fcntl(socket.descriptor, F_GETFL);
 
   if (flags == -1) {
@@ -57,16 +57,16 @@ struct socket_result socket_set_nonblocking(struct local_socket socket,
 }
 
 /** Open a close-on-exec Unix stream socket with the requested mode. */
-static struct socket_result open_socket(bool nonblocking) {
-  struct socket_result result = {.socket = empty_socket()};
-  struct socket_result configured;
+static struct dp_socket_result open_socket(bool nonblocking) {
+  struct dp_socket_result result = {.socket = empty_socket()};
+  struct dp_socket_result configured;
 
   result.socket.descriptor = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
   if (result.socket.descriptor == -1) {
     result.error = ERROR_SOCKET_CREATE;
     return result;
   }
-  configured = socket_set_nonblocking(result.socket, nonblocking);
+  configured = dp_socket_set_nonblocking(result.socket, nonblocking);
   if (configured.error) {
     close(result.socket.descriptor);
     result.socket.descriptor = -1;
@@ -77,17 +77,17 @@ static struct socket_result open_socket(bool nonblocking) {
 }
 
 /** Close a failed socket result and remove any path it owns. */
-static struct socket_result fail_socket(struct socket_result result,
+static struct dp_socket_result fail_socket(struct dp_socket_result result,
                                         enum error_code error) {
   result.error = error;
-  socket_close(result.socket);
+  dp_socket_close(result.socket);
   result.socket = empty_socket();
   return result;
 }
 
-struct socket_result socket_listen(struct socket_options options) {
+struct dp_socket_result dp_socket_listen(struct dp_socket_options options) {
   struct sockaddr_un address;
-  struct socket_result result = open_socket(options.nonblocking);
+  struct dp_socket_result result = open_socket(options.nonblocking);
 
   if (result.error)
     return result;
@@ -109,10 +109,10 @@ struct socket_result socket_listen(struct socket_options options) {
   return result;
 }
 
-struct socket_result socket_connect(struct socket_options options) {
+struct dp_socket_result dp_socket_connect(struct dp_socket_options options) {
   struct sockaddr_un address;
-  struct socket_result result = open_socket(false);
-  struct socket_result configured;
+  struct dp_socket_result result = open_socket(false);
+  struct dp_socket_result configured;
 
   if (result.error)
     return result;
@@ -123,15 +123,15 @@ struct socket_result socket_connect(struct socket_options options) {
               sizeof(address)) == -1) {
     return fail_socket(result, ERROR_SOCKET_CONNECT);
   }
-  configured = socket_set_nonblocking(result.socket, options.nonblocking);
+  configured = dp_socket_set_nonblocking(result.socket, options.nonblocking);
   if (configured.error) {
     return fail_socket(result, configured.error);
   }
   return configured;
 }
 
-struct socket_result socket_accept(struct local_socket listener) {
-  struct socket_result result = {.socket = empty_socket()};
+struct dp_socket_result dp_socket_accept(struct dp_socket listener) {
+  struct dp_socket_result result = {.socket = empty_socket()};
   int flags = SOCK_CLOEXEC;
 
   if (listener.nonblocking)
@@ -145,9 +145,9 @@ struct socket_result socket_accept(struct local_socket listener) {
   return result;
 }
 
-struct socket_io socket_read(struct local_socket socket, void *data,
+struct dp_socket_io dp_socket_read(struct dp_socket socket, void *data,
                              size_t capacity) {
-  struct socket_io result = {0};
+  struct dp_socket_io result = {0};
   ssize_t size;
 
   if (data == NULL && capacity != 0) {
@@ -162,9 +162,9 @@ struct socket_io socket_read(struct local_socket socket, void *data,
   return result;
 }
 
-struct socket_io socket_write(struct local_socket socket, const void *data,
+struct dp_socket_io dp_socket_write(struct dp_socket socket, const void *data,
                               size_t size) {
-  struct socket_io result = {0};
+  struct dp_socket_io result = {0};
   ssize_t written;
 
   if (data == NULL && size != 0) {
@@ -179,7 +179,7 @@ struct socket_io socket_write(struct local_socket socket, const void *data,
   return result;
 }
 
-enum error_code socket_send_descriptor(struct local_socket socket,
+enum error_code dp_socket_send_fd(struct dp_socket socket,
                                        int descriptor) {
   char byte = 0;
   struct iovec payload = {&byte, sizeof(byte)};
@@ -207,8 +207,8 @@ enum error_code socket_send_descriptor(struct local_socket socket,
              : ERROR_SOCKET_DESCRIPTOR;
 }
 
-struct descriptor_result socket_receive_descriptor(struct local_socket socket) {
-  struct descriptor_result result = {.descriptor = -1};
+struct dp_descriptor_result dp_socket_receive_fd(struct dp_socket socket) {
+  struct dp_descriptor_result result = {.descriptor = -1};
   char byte;
   struct iovec payload = {&byte, sizeof(byte)};
   union {
@@ -238,7 +238,7 @@ struct descriptor_result socket_receive_descriptor(struct local_socket socket) {
   return result;
 }
 
-enum error_code socket_close(struct local_socket socket) {
+enum error_code dp_socket_close(struct dp_socket socket) {
   enum error_code error = ERROR_NONE;
 
   if (socket.descriptor >= 0 && close(socket.descriptor) == -1)

@@ -1,5 +1,5 @@
-#ifndef YAOCI_COMMANDS_H
-#define YAOCI_COMMANDS_H
+#ifndef YAOCI_CMD_H
+#define YAOCI_CMD_H
 
 #include <stdbool.h>
 
@@ -64,23 +64,23 @@ struct command_request {
 };
 
 /** Execute the create use case through process operations and state storage. */
-int create_command(const struct global_options *global,
+int cmd_create(const struct global_options *global,
                    const struct create_options *options);
 
 /** Execute the start use case and persist its completed transition. */
-int start_command(const struct global_options *global,
+int cmd_start(const struct global_options *global,
                   const struct start_options *options);
 
 /** Reconcile and report the requested container state. */
-int state_command(const struct global_options *global,
+int cmd_state(const struct global_options *global,
                   const struct state_options *options);
 
 /** Signal the identity-checked container process. */
-int kill_command(const struct global_options *global,
+int cmd_kill(const struct global_options *global,
                  const struct kill_options *options);
 
 /** Delete stopped state, terminating the process first when forced. */
-int delete_command(const struct global_options *global,
+int cmd_delete(const struct global_options *global,
                    const struct delete_options *options);
 
-#endif /* YAOCI_COMMANDS_H */
+#endif /* YAOCI_CMD_H */

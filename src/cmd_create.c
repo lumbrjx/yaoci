@@ -1,10 +1,10 @@
 #include <limits.h>
 
-#include "command.h"
+#include "cmd_support.h"
 #include "logging.h"
 #include "ops.h"
-#include "pty_manager.h"
-#include "socket_manager.h"
+#include "yaoci/dp.h"
+#include "yaoci/dp.h"
 #include "yaoci/oci_config.h"
 
 /** Terminate a partially created container and report its primary error. */
@@ -19,26 +19,26 @@ static int cancel_create(struct process_identity process,
 
 /** Deliver a terminal master to the requested console socket. */
 static enum error_code deliver_terminal(int *master, const char *path) {
-  struct socket_result connection;
+  struct dp_socket_result connection;
   enum error_code error;
 
   if (*master < 0)
     return ERROR_NONE;
   if (path == NULL) {
-    pty_close(*master);
+    dp_close_terminal(*master);
     *master = -1;
     return ERROR_INVALID_ARGUMENT;
   }
-  connection = socket_connect((struct socket_options){.path = path});
+  connection = dp_socket_connect((struct dp_socket_options){.path = path});
   if (connection.error) {
-    pty_close(*master);
+    dp_close_terminal(*master);
     *master = -1;
     return connection.error;
   }
-  error = socket_send_descriptor(connection.socket, *master);
-  if (socket_close(connection.socket) && !error)
+  error = dp_socket_send_fd(connection.socket, *master);
+  if (dp_socket_close(connection.socket) && !error)
     error = ERROR_SOCKET_CLOSE;
-  if (pty_close(*master) && !error)
+  if (dp_close_terminal(*master) && !error)
     error = ERROR_TERMINAL_CLOSE;
   *master = -1;
   return error;
@@ -74,7 +74,7 @@ static struct process_result create_bundle_process(const char *bundle) {
   return result;
 }
 
-int create_command(const struct global_options *global,
+int cmd_create(const struct global_options *global,
                    const struct create_options *options) {
   struct process_result created = create_bundle_process(options->bundle);
   struct container_state state;
@@ -87,7 +87,7 @@ int create_command(const struct global_options *global,
   if (error)
     return cancel_create(created.process, error);
   error = init_state(&state, options->container_id, options->bundle,
-                     created.process);
+                     created.process, created.execution_channel);
   if (!error)
     error = add_state(global->root, &state);
   return error ? cancel_create(created.process, error) : 0;

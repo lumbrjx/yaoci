@@ -13,7 +13,7 @@
 #include "logging.h"
 #include "ops.h"
 #include "parse.h"
-#include "socket_manager.h"
+#include "yaoci/dp.h"
 #include "state.h"
 #include "yaoci/errors.h"
 #include "yaoci/oci_config.h"
@@ -40,7 +40,8 @@ static void test_process_operations_complete_the_lifecycle(void)
     check = check_process(created.process);
     assert(check.error == ERROR_NONE);
     assert(check.status == PROCESS_ALIVE);
-    assert(start_process(created.process) == ERROR_NONE);
+    assert(start_process(created.process, created.execution_channel) ==
+           ERROR_NONE);
     assert(signal_process(created.process, "not-a-signal") ==
            ERROR_SIGNAL_INVALID);
     assert(signal_process(created.process, "TERM") == ERROR_NONE);
@@ -130,7 +131,8 @@ static void test_process_applies_directory_and_environment(void)
     assert(length > 0);
     observed_cwd[length] = '\0';
     assert(strcmp(observed_cwd, temporary_root) == 0);
-    assert(start_process(created.process) == ERROR_NONE);
+    assert(start_process(created.process, created.execution_channel) ==
+           ERROR_NONE);
     for (attempt = 0; attempt < 500 && check.status == PROCESS_ALIVE;
          attempt++) {
         check = check_process(created.process);
@@ -270,7 +272,8 @@ static void test_process_inherits_standard_output(void)
     assert(dup2(saved_stdout, STDOUT_FILENO) == STDOUT_FILENO);
     assert(close(saved_stdout) == 0);
     assert(created.error == ERROR_NONE);
-    assert(start_process(created.process) == ERROR_NONE);
+    assert(start_process(created.process, created.execution_channel) ==
+           ERROR_NONE);
     ready.fd = output_pipe[0];
     ready.events = POLLIN;
     assert(poll(&ready, 1, 5000) == 1);
@@ -279,6 +282,24 @@ static void test_process_inherits_standard_output(void)
     output[length] = '\0';
     assert(strcmp(output, "pipe-ok") == 0);
     assert(close(output_pipe[0]) == 0);
+    assert(terminate_process(created.process) == ERROR_NONE);
+}
+
+static void test_process_reports_execution_failure(void)
+{
+    char *arguments[] = {"/yaoci-executable-that-does-not-exist", NULL};
+    struct process_settings settings = {
+        .arguments = arguments, .directory = "/"};
+    struct process_request request = {settings, "/"};
+    struct process_result created;
+
+    if (geteuid() != 0)
+        return;
+    created = create_process(request);
+    assert(created.error == ERROR_NONE);
+    assert(created.execution_channel >= 0);
+    assert(start_process(created.process, created.execution_channel) ==
+           ERROR_PROCESS_START);
     assert(terminate_process(created.process) == ERROR_NONE);
 }
 
@@ -291,4 +312,5 @@ void test_process_suite(void)
     test_process_applies_user_and_groups();
     test_terminal_process_is_created();
     test_process_inherits_standard_output();
+    test_process_reports_execution_failure();
 }

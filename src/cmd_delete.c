@@ -1,7 +1,7 @@
-#include "command.h"
+#include "cmd_support.h"
 #include "ops.h"
 
-int delete_command(const struct global_options *global,
+int cmd_delete(const struct global_options *global,
                    const struct delete_options *options) {
   struct container_state state;
   enum error_code error =

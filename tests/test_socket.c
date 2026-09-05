@@ -13,7 +13,7 @@
 #include "logging.h"
 #include "ops.h"
 #include "parse.h"
-#include "socket_manager.h"
+#include "yaoci/dp.h"
 #include "state.h"
 #include "yaoci/errors.h"
 #include "yaoci/oci_config.h"
@@ -43,13 +43,13 @@ static void test_socket_manager(void)
     char socket_path[PATH_MAX];
     char received[16];
     char descriptor_byte;
-    struct socket_options options = {.permissions = 0600};
-    struct socket_result listener;
-    struct socket_result client;
-    struct socket_result peer;
-    struct socket_result configured;
-    struct socket_io io;
-    struct descriptor_result descriptor;
+    struct dp_socket_options options = {.permissions = 0600};
+    struct dp_socket_result listener;
+    struct dp_socket_result client;
+    struct dp_socket_result peer;
+    struct dp_socket_result configured;
+    struct dp_socket_io io;
+    struct dp_descriptor_result descriptor;
     struct stat metadata;
     int transfer[2];
 
@@ -57,7 +57,7 @@ static void test_socket_manager(void)
     assert(snprintf(socket_path, sizeof(socket_path), "%s/control",
                     temporary_root) > 0);
     options.path = socket_path;
-    listener = socket_listen(options);
+    listener = dp_socket_listen(options);
     if (listener.error && geteuid() == 0 && !socket_namespace_is_available()) {
         assert(rmdir(temporary_root) == 0);
         return;
@@ -65,28 +65,28 @@ static void test_socket_manager(void)
     assert(listener.error == ERROR_NONE);
     assert(stat(socket_path, &metadata) == 0);
     assert((metadata.st_mode & 0777) == 0600);
-    client = socket_connect(options);
+    client = dp_socket_connect(options);
     assert(client.error == ERROR_NONE);
-    peer = socket_accept(listener.socket);
+    peer = dp_socket_accept(listener.socket);
     assert(peer.error == ERROR_NONE);
-    io = socket_write(client.socket, "socket-ok", 9);
+    io = dp_socket_write(client.socket, "socket-ok", 9);
     assert(io.error == ERROR_NONE && io.size == 9);
-    io = socket_read(peer.socket, received, sizeof(received));
+    io = dp_socket_read(peer.socket, received, sizeof(received));
     assert(io.error == ERROR_NONE && io.size == 9);
     received[io.size] = '\0';
     assert(strcmp(received, "socket-ok") == 0);
-    configured = socket_set_nonblocking(peer.socket, true);
+    configured = dp_socket_set_nonblocking(peer.socket, true);
     assert(configured.error == ERROR_NONE);
     assert(configured.socket.nonblocking);
-    io = socket_read(configured.socket, received, sizeof(received));
+    io = dp_socket_read(configured.socket, received, sizeof(received));
     assert(io.error == ERROR_SOCKET_IO);
-    configured = socket_set_nonblocking(configured.socket, false);
+    configured = dp_socket_set_nonblocking(configured.socket, false);
     assert(configured.error == ERROR_NONE);
     assert(!configured.socket.nonblocking);
     peer.socket = configured.socket;
     assert(pipe2(transfer, O_CLOEXEC) == 0);
-    assert(socket_send_descriptor(client.socket, transfer[1]) == ERROR_NONE);
-    descriptor = socket_receive_descriptor(peer.socket);
+    assert(dp_socket_send_fd(client.socket, transfer[1]) == ERROR_NONE);
+    descriptor = dp_socket_receive_fd(peer.socket);
     assert(descriptor.error == ERROR_NONE);
     assert(close(transfer[1]) == 0);
     assert(write(descriptor.descriptor, "x", 1) == 1);
@@ -94,9 +94,9 @@ static void test_socket_manager(void)
     assert(descriptor_byte == 'x');
     assert(close(descriptor.descriptor) == 0);
     assert(close(transfer[0]) == 0);
-    assert(socket_close(client.socket) == ERROR_NONE);
-    assert(socket_close(peer.socket) == ERROR_NONE);
-    assert(socket_close(listener.socket) == ERROR_NONE);
+    assert(dp_socket_close(client.socket) == ERROR_NONE);
+    assert(dp_socket_close(peer.socket) == ERROR_NONE);
+    assert(dp_socket_close(listener.socket) == ERROR_NONE);
     assert(access(socket_path, F_OK) == -1 && errno == ENOENT);
     assert(rmdir(temporary_root) == 0);
 }

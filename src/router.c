@@ -1,6 +1,6 @@
 #include <stdio.h>
 
-#include "commands.h"
+#include "cmd.h"
 #include "router.h"
 #include "yaoci/runtime.h"
 
@@ -29,15 +29,15 @@ int route_command(const struct command_request *request) {
     puts(yaoci_version());
     return 0;
   case COMMAND_CREATE:
-    return create_command(&request->global, &request->options.create);
+    return cmd_create(&request->global, &request->options.create);
   case COMMAND_START:
-    return start_command(&request->global, &request->options.start);
+    return cmd_start(&request->global, &request->options.start);
   case COMMAND_STATE:
-    return state_command(&request->global, &request->options.state);
+    return cmd_state(&request->global, &request->options.state);
   case COMMAND_KILL:
-    return kill_command(&request->global, &request->options.kill);
+    return cmd_kill(&request->global, &request->options.kill);
   case COMMAND_DELETE:
-    return delete_command(&request->global, &request->options.delete);
+    return cmd_delete(&request->global, &request->options.delete);
   case COMMAND_UNKNOWN:
     return 2;
   }

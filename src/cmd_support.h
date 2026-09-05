@@ -1,7 +1,7 @@
-#ifndef YAOCI_COMMAND_H
-#define YAOCI_COMMAND_H
+#ifndef YAOCI_CMD_SUPPORT_H
+#define YAOCI_CMD_SUPPORT_H
 
-#include "commands.h"
+#include "cmd.h"
 #include "state.h"
 
 /** Report a command error and return the runtime failure status. */
@@ -12,4 +12,4 @@ enum error_code reconcile_container(const struct global_options *global,
                                     const char *container_id,
                                     struct container_state *state);
 
-#endif /* YAOCI_COMMAND_H */
+#endif /* YAOCI_CMD_SUPPORT_H */

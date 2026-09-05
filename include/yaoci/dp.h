@@ -1,0 +1,234 @@
+#ifndef YAOCI_DP_H
+#define YAOCI_DP_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+#include "yaoci/errors.h"
+
+/** Bounded delivery policy for one platform operation. */
+struct dp_policy {
+  unsigned attempts;
+  unsigned timeout_ms;
+};
+
+/** Outcome of one platform operation attempt. */
+struct dp_attempt {
+  enum error_code error;
+  bool retry;
+};
+
+/** Uniform callback shape used by the delivery policy. */
+typedef struct dp_attempt (*dp_action)(void *context);
+
+/** Execute an operation with bounded retries and a deadline. */
+enum error_code dp_run(dp_action action, void *context,
+                       struct dp_policy policy);
+
+/** Result of opening a platform file descriptor. */
+struct dp_fd_result {
+  int descriptor;
+  enum error_code error;
+};
+
+/** Result of creating an anonymous read/write pipe. */
+struct dp_pipe_result {
+  int read_end;
+  int write_end;
+  enum error_code error;
+};
+
+/** Result of transferring bytes through a file descriptor. */
+struct dp_fd_io {
+  size_t size;
+  enum error_code error;
+};
+
+#define DP_SOCKET_PATH_MAX 108
+
+/** Unix socket creation policy. */
+struct dp_socket_options {
+  const char *path;
+  mode_t permissions;
+  bool nonblocking;
+};
+
+/** Unix socket descriptor and owned path state. */
+struct dp_socket {
+  int descriptor;
+  char path[DP_SOCKET_PATH_MAX];
+  bool owns_path;
+  bool nonblocking;
+};
+
+/** Result of a Unix socket operation. */
+struct dp_socket_result {
+  struct dp_socket socket;
+  enum error_code error;
+};
+
+/** Result of one socket I/O operation. */
+struct dp_socket_io {
+  size_t size;
+  enum error_code error;
+};
+
+/** Result of receiving a descriptor over a Unix socket. */
+struct dp_descriptor_result {
+  int descriptor;
+  enum error_code error;
+};
+
+/** Entry point used when the data plane creates a clone child. */
+typedef int (*dp_child_entry)(void *argument);
+
+/** Result of creating a child process. */
+struct dp_pid_result {
+  pid_t pid;
+  enum error_code error;
+};
+
+enum dp_wait_state {
+  DP_WAIT_EVENT,
+  DP_WAIT_PENDING,
+  DP_WAIT_TIMEOUT,
+  DP_WAIT_NO_CHILD,
+  DP_WAIT_FAILED,
+};
+
+/** One non-blocking observation of a child process. */
+struct dp_wait_result {
+  enum dp_wait_state state;
+  bool stopped;
+  enum error_code error;
+};
+
+/** Kernel-owned identity and execution state for one process. */
+struct dp_process_info {
+  uint64_t started_at;
+  bool zombie;
+  enum error_code error;
+};
+
+/** Namespace policy bits independent from Linux clone flag values. */
+enum dp_namespace {
+  DP_NAMESPACE_MOUNT = 1u << 0,
+  DP_NAMESPACE_UTS = 1u << 1,
+  DP_NAMESPACE_IPC = 1u << 2,
+  DP_NAMESPACE_NETWORK = 1u << 3,
+  DP_NAMESPACE_CGROUP = 1u << 4,
+  DP_NAMESPACE_TIME = 1u << 5,
+  DP_NAMESPACE_PID = 1u << 6,
+  DP_NAMESPACE_USER = 1u << 7,
+};
+
+/** Open a directory for safe rootfs entry. */
+struct dp_fd_result dp_open_root(const char *path);
+
+/** Create a close-on-exec child-error pipe. */
+struct dp_pipe_result dp_make_pipe(void);
+
+/** Close one descriptor and translate failures into runtime errors. */
+enum error_code dp_close(int descriptor);
+
+/** Read up to the requested size, retrying interrupted transfers. */
+struct dp_fd_io dp_read(int descriptor, void *data, size_t size);
+
+/** Write the complete buffer, retrying interrupted transfers. */
+struct dp_fd_io dp_write(int descriptor, const void *data, size_t size);
+
+/** Make descriptors 0, 1, and 2 safe to inherit across execution. */
+enum error_code dp_prepare_standard_io(void);
+
+/** Create a child with fork and return its process identifier. */
+struct dp_pid_result dp_fork(void);
+
+/** Create a child with clone and the supplied stack and entry point. */
+struct dp_pid_result dp_clone(dp_child_entry entry, void *argument,
+                              void *stack_top, int flags);
+
+/** Deliver a signal to a process with bounded EINTR retry. */
+enum error_code dp_signal(pid_t process, int signal);
+
+/** Resume a stopped process and confirm that program execution succeeded. */
+enum error_code dp_resume_process(pid_t process, int execution_channel,
+                                  unsigned timeout_ms);
+
+/** Wait for one child event until the supplied timeout expires. */
+struct dp_wait_result dp_wait(pid_t process, bool include_stopped,
+                              unsigned timeout_ms);
+
+/** Read the kernel identity and zombie state for one process. */
+struct dp_process_info dp_inspect_process(pid_t process);
+
+/** Enter a root directory and select the process working directory. */
+enum error_code dp_enter_root(int root, const char *directory);
+
+/** Replace supplementary groups, GID, and UID in privilege-safe order. */
+enum error_code dp_set_user(uid_t uid, gid_t gid, const gid_t *groups,
+                            size_t group_count);
+
+/** Create a terminal session and connect its slave to standard I/O. */
+enum error_code dp_attach_terminal(int slave);
+
+/** Stop the calling process until its parent resumes it. */
+enum error_code dp_suspend_self(void);
+
+/** Replace the calling process with a configured program. */
+enum error_code dp_execute(char **arguments, char **environment);
+
+/** Report a child setup error and terminate without inherited cleanup. */
+_Noreturn void dp_abort_child(int error_descriptor, enum error_code error);
+
+/** Enter non-PID namespaces requested by a process. */
+enum error_code dp_enter_namespaces(unsigned namespaces);
+
+/** Return clone flags required while creating a namespaced child. */
+int dp_namespace_clone_flags(unsigned namespaces);
+
+/** Create, bind, protect, and listen on a Unix socket. */
+struct dp_socket_result dp_socket_listen(struct dp_socket_options options);
+
+/** Connect to an existing Unix socket. */
+struct dp_socket_result dp_socket_connect(struct dp_socket_options options);
+
+/** Accept one connection using the listener's descriptor policy. */
+struct dp_socket_result dp_socket_accept(struct dp_socket listener);
+
+/** Change whether socket operations return immediately when not ready. */
+struct dp_socket_result dp_socket_set_nonblocking(struct dp_socket socket,
+                                                  bool enabled);
+
+/** Read once from a Unix socket. */
+struct dp_socket_io dp_socket_read(struct dp_socket socket, void *data,
+                                   size_t capacity);
+
+/** Write once to a Unix socket. */
+struct dp_socket_io dp_socket_write(struct dp_socket socket, const void *data,
+                                    size_t size);
+
+/** Transfer an open descriptor over a connected Unix socket. */
+enum error_code dp_socket_send_fd(struct dp_socket socket, int descriptor);
+
+/** Receive an open descriptor from a connected Unix socket. */
+struct dp_descriptor_result dp_socket_receive_fd(struct dp_socket socket);
+
+/** Close a socket and remove its owned filesystem path. */
+enum error_code dp_socket_close(struct dp_socket socket);
+
+/** Create a close-on-exec PTY master and slave pair. */
+struct dp_terminal_pair {
+  int master;
+  int slave;
+  enum error_code error;
+};
+
+/** Create a PTY master and slave pair. */
+struct dp_terminal_pair dp_open_terminal(void);
+
+/** Close one PTY descriptor. */
+enum error_code dp_close_terminal(int descriptor);
+
+#endif /* YAOCI_DP_H */

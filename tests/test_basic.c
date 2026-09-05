@@ -13,7 +13,7 @@
 #include "logging.h"
 #include "ops.h"
 #include "parse.h"
-#include "socket_manager.h"
+#include "yaoci/dp.h"
 #include "state.h"
 #include "yaoci/errors.h"
 #include "yaoci/oci_config.h"
@@ -150,12 +150,13 @@ static void test_container_state_round_trip(void)
     struct container_state loaded;
 
     assert(mkdtemp(temporary_root) != NULL);
-    assert(init_state(&written, "test-container", "/tmp/bundle", process) ==
+    assert(init_state(&written, "test-container", "/tmp/bundle", process, 7) ==
            ERROR_NONE);
     assert(add_state(temporary_root, &written) == ERROR_NONE);
     assert(load_state(temporary_root, "test-container", &loaded) == ERROR_NONE);
     assert(loaded.status == CONTAINER_CREATED);
     assert(loaded.process.id == 123);
+    assert(loaded.execution_channel == 7);
     assert(!sync_state(&loaded, PROCESS_ALIVE));
     assert(sync_state(&loaded, PROCESS_GONE));
     assert(loaded.status == CONTAINER_STOPPED);
@@ -175,4 +176,3 @@ void test_basic_suite(void)
     test_incomplete_config_is_rejected();
     test_container_state_round_trip();
 }
-

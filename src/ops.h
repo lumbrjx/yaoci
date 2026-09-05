@@ -7,8 +7,9 @@
 /** Create a configured, stopped process and return its verified identity. */
 struct process_result create_process(struct process_request request);
 
-/** Continue a process after verifying that its identity still matches. */
-enum error_code start_process(struct process_identity process);
+/** Execute a stopped process and confirm that its program was replaced. */
+enum error_code start_process(struct process_identity process,
+                              int execution_channel);
 
 /** Send a named or numeric signal to an identity-checked process. */
 enum error_code signal_process(struct process_identity process,

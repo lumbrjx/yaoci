@@ -49,6 +49,7 @@ struct process_request {
 struct process_result {
   struct process_identity process;
   int terminal_master;
+  int execution_channel;
   enum error_code error;
 };
 

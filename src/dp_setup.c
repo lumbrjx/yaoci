@@ -1,0 +1,125 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <sys/ioctl.h>
+#include <termios.h>
+#include <unistd.h>
+
+#include "yaoci/dp.h"
+
+extern char **environ;
+
+/** Connect one standard descriptor to /dev/null when it is closed. */
+static enum error_code open_standard_descriptor(int descriptor) {
+  int mode = descriptor == STDIN_FILENO ? O_RDONLY : O_WRONLY;
+  int opened = open("/dev/null", mode);
+
+  if (opened == -1)
+    return ERROR_PROCESS_IO;
+  if (opened != descriptor && dup2(opened, descriptor) == -1) {
+    close(opened);
+    return ERROR_PROCESS_IO;
+  }
+  if (opened != descriptor && close(opened) == -1)
+    return ERROR_PROCESS_IO;
+  return ERROR_NONE;
+}
+
+/** Ensure one standard descriptor exists and survives program execution. */
+static enum error_code prepare_standard_descriptor(int descriptor) {
+  int flags = fcntl(descriptor, F_GETFD);
+  enum error_code error;
+
+  if (flags == -1 && errno != EBADF)
+    return ERROR_PROCESS_IO;
+  if (flags == -1) {
+    error = open_standard_descriptor(descriptor);
+    if (error)
+      return error;
+    flags = 0;
+  }
+  if ((flags & FD_CLOEXEC) != 0 &&
+      fcntl(descriptor, F_SETFD, flags & ~FD_CLOEXEC) == -1)
+    return ERROR_PROCESS_IO;
+  return ERROR_NONE;
+}
+
+enum error_code dp_prepare_standard_io(void) {
+  int descriptor;
+
+  for (descriptor = STDIN_FILENO; descriptor <= STDERR_FILENO; descriptor++) {
+    enum error_code error = prepare_standard_descriptor(descriptor);
+
+    if (error)
+      return error;
+  }
+  return ERROR_NONE;
+}
+
+enum error_code dp_enter_root(int root, const char *directory) {
+  enum error_code error = ERROR_NONE;
+
+  if (root < 0 || directory == NULL)
+    return ERROR_INVALID_ARGUMENT;
+  if (fchdir(root) == -1 || chroot(".") == -1 || chdir("/") == -1)
+    error = ERROR_ROOTFS_ENTER;
+  if (close(root) == -1 && !error)
+    error = ERROR_ROOTFS_ENTER;
+  if (!error && chdir(directory) == -1)
+    error = ERROR_PROCESS_CWD;
+  return error;
+}
+
+enum error_code dp_set_user(uid_t uid, gid_t gid, const gid_t *groups,
+                            size_t group_count) {
+  if (group_count != 0 && groups == NULL)
+    return ERROR_INVALID_ARGUMENT;
+  if (setgroups(group_count, groups) == -1)
+    return ERROR_PROCESS_GROUPS;
+  if (setgid(gid) == -1)
+    return ERROR_PROCESS_GID;
+  return setuid(uid) == 0 ? ERROR_NONE : ERROR_PROCESS_UID;
+}
+
+enum error_code dp_attach_terminal(int slave) {
+  int descriptor;
+  enum error_code error = ERROR_NONE;
+
+  if (slave < 0)
+    return ERROR_INVALID_ARGUMENT;
+  if (setsid() == -1 || ioctl(slave, TIOCSCTTY, 0) == -1)
+    error = ERROR_PROCESS_IO;
+  for (descriptor = STDIN_FILENO; !error && descriptor <= STDERR_FILENO;
+       descriptor++) {
+    if (dup2(slave, descriptor) == -1)
+      error = ERROR_PROCESS_IO;
+  }
+  if (slave > STDERR_FILENO && close(slave) == -1 && !error)
+    error = ERROR_PROCESS_IO;
+  return error;
+}
+
+enum error_code dp_suspend_self(void) {
+  return raise(SIGSTOP) == 0 ? ERROR_NONE : ERROR_PROCESS_CREATE;
+}
+
+enum error_code dp_execute(char **arguments, char **environment) {
+  char *empty_environment[] = {NULL};
+
+  if (arguments == NULL || arguments[0] == NULL)
+    return ERROR_INVALID_ARGUMENT;
+  environ = environment == NULL ? empty_environment : environment;
+  execvp(arguments[0], arguments);
+  return ERROR_PROCESS_START;
+}
+
+_Noreturn void dp_abort_child(int error_descriptor, enum error_code error) {
+  dp_write(error_descriptor, &error, sizeof(error));
+  _exit(EXIT_FAILURE);
+}

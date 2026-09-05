@@ -61,6 +61,8 @@ struct state_encoding encode_state(const struct container_state *state) {
                          json_object_new_int64(state->process.id));
   json_object_object_add(result.json, "pidStartTime",
                          json_object_new_uint64(state->process.started_at));
+  json_object_object_add(result.json, "executionChannel",
+                         json_object_new_int(state->execution_channel));
   if (state->bundle[0] != '\0')
     json_object_object_add(result.json, "bundle",
                            json_object_new_string(state->bundle));
@@ -102,6 +104,12 @@ static enum error_code decode_process(json_object *json,
       !json_object_is_type(value, json_type_int))
     return ERROR_STATE_INVALID;
   state->process.started_at = json_object_get_uint64(value);
+  if (!json_object_object_get_ex(json, "executionChannel", &value) ||
+      !json_object_is_type(value, json_type_int))
+    return ERROR_STATE_INVALID;
+  state->execution_channel = json_object_get_int(value);
+  if (state->execution_channel < 0)
+    return ERROR_STATE_INVALID;
   return ERROR_NONE;
 }
 

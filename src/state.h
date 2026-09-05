@@ -18,6 +18,7 @@ struct container_state {
   char id[CONTAINER_STATE_TEXT_MAX];
   char bundle[CONTAINER_STATE_TEXT_MAX];
   struct process_identity process;
+  int execution_channel;
   enum container_status status;
 };
 
@@ -43,6 +44,7 @@ bool sync_state(struct container_state *state,
 /** Initialize a state record from command-owned strings and process identity. */
 enum error_code init_state(struct container_state *state,
                            const char *container_id, const char *bundle,
-                           struct process_identity process);
+                           struct process_identity process,
+                           int execution_channel);
 
 #endif /* YAOCI_STATE_H */
