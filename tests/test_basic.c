@@ -7,16 +7,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "logging.h"
-#include "ops.h"
 #include "parse.h"
 #include "yaoci/dp.h"
 #include "state.h"
 #include "yaoci/errors.h"
 #include "yaoci/oci_config.h"
+#include "yaoci/process.h"
 #include "yaoci/runtime.h"
 
 #include "tests.h"
@@ -145,24 +146,120 @@ static void test_incomplete_config_is_rejected(void)
 static void test_container_state_round_trip(void)
 {
     char temporary_root[] = "/tmp/yaoci-state.XXXXXX";
-    struct process_identity process = {123, 456};
+    struct dp_process_info observed = dp_inspect_process(getpid());
+    struct process_identity process = {getpid(), observed.started_at};
     struct container_state written;
-    struct container_state loaded;
+    struct state_session session;
 
+    assert(observed.error == ERROR_NONE);
     assert(mkdtemp(temporary_root) != NULL);
     assert(init_state(&written, "test-container", "/tmp/bundle", process, 7) ==
            ERROR_NONE);
     assert(add_state(temporary_root, &written) == ERROR_NONE);
-    assert(load_state(temporary_root, "test-container", &loaded) == ERROR_NONE);
-    assert(loaded.status == CONTAINER_CREATED);
-    assert(loaded.process.id == 123);
-    assert(loaded.execution_channel == 7);
-    assert(!sync_state(&loaded, PROCESS_ALIVE));
-    assert(sync_state(&loaded, PROCESS_GONE));
-    assert(loaded.status == CONTAINER_STOPPED);
-    assert(save_state(temporary_root, &loaded) == ERROR_NONE);
-    assert(remove_state(temporary_root, "test-container") == ERROR_NONE);
-    assert(load_state(temporary_root, "../invalid", &loaded) == ERROR_STATE_ID);
+    session = open_state(temporary_root, "test-container");
+    assert(session.error == ERROR_NONE);
+    assert(session.state.status == CONTAINER_CREATED);
+    assert(session.state.process.id == getpid());
+    assert(session.state.execution_channel == 7);
+    assert(mark_state_running(&session) == ERROR_NONE);
+    assert(session.state.status == CONTAINER_RUNNING);
+    assert(mark_state_stopped(&session) == ERROR_NONE);
+    assert(session.state.status == CONTAINER_STOPPED);
+    assert(delete_state(&session) == ERROR_NONE);
+    close_state(&session);
+    session = open_state(temporary_root, "../invalid");
+    assert(session.error == ERROR_STATE_ID);
+    assert(rmdir(temporary_root) == 0);
+}
+
+/** Build state whose process identity remains alive during a state test. */
+static struct container_state current_process_state(const char *id)
+{
+    struct dp_process_info observed = dp_inspect_process(getpid());
+    struct process_identity process = {getpid(), observed.started_at};
+    struct container_state state;
+
+    assert(observed.error == ERROR_NONE);
+    assert(init_state(&state, id, "/tmp/bundle", process, 7) == ERROR_NONE);
+    return state;
+}
+
+static void test_state_rejects_symlink_paths(void)
+{
+    char temporary_root[] = "/tmp/yaoci-state-links.XXXXXX";
+    char container_path[PATH_MAX];
+    char state_path[PATH_MAX];
+    struct state_session session;
+
+    assert(mkdtemp(temporary_root) != NULL);
+    assert(snprintf(container_path, sizeof(container_path), "%s/container",
+                    temporary_root) > 0);
+    assert(snprintf(state_path, sizeof(state_path), "%s/state.json",
+                    container_path) > 0);
+    assert(mkdir(container_path, 0700) == 0);
+    assert(symlink("/etc/passwd", state_path) == 0);
+    session = open_state(temporary_root, "container");
+    assert(session.error == ERROR_STATE_READ);
+    session = open_state(temporary_root, "..");
+    assert(session.error == ERROR_STATE_ID);
+    assert(unlink(state_path) == 0);
+    assert(rmdir(container_path) == 0);
+    assert(rmdir(temporary_root) == 0);
+}
+
+static void test_state_session_holds_container_lock(void)
+{
+    char temporary_root[] = "/tmp/yaoci-state-lock.XXXXXX";
+    struct container_state state = current_process_state("locked");
+    struct state_session session;
+    struct pollfd event = {0};
+    int ready[2];
+    int acquired[2];
+    int status;
+    char byte;
+    pid_t child;
+
+    assert(mkdtemp(temporary_root) != NULL);
+    assert(add_state(temporary_root, &state) == ERROR_NONE);
+    session = open_state(temporary_root, state.id);
+    assert(session.error == ERROR_NONE);
+    assert(pipe2(ready, O_CLOEXEC) == 0);
+    assert(pipe2(acquired, O_CLOEXEC) == 0);
+    child = fork();
+    assert(child >= 0);
+    if (child == 0) {
+        struct state_session contender;
+
+        close(ready[0]);
+        close(acquired[0]);
+        close_state(&session);
+        byte = 'R';
+        if (write(ready[1], &byte, 1) != 1)
+            _exit(1);
+        contender = open_state(temporary_root, state.id);
+        byte = contender.error ? 'E' : 'A';
+        if (write(acquired[1], &byte, 1) != 1)
+            _exit(1);
+        close_state(&contender);
+        _exit(byte == 'A' ? 0 : 1);
+    }
+    assert(close(ready[1]) == 0);
+    assert(close(acquired[1]) == 0);
+    assert(read(ready[0], &byte, 1) == 1 && byte == 'R');
+    event.fd = acquired[0];
+    event.events = POLLIN;
+    assert(poll(&event, 1, 100) == 0);
+    close_state(&session);
+    assert(poll(&event, 1, 5000) == 1);
+    assert(read(acquired[0], &byte, 1) == 1 && byte == 'A');
+    assert(waitpid(child, &status, 0) == child);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    assert(close(ready[0]) == 0);
+    assert(close(acquired[0]) == 0);
+    session = open_state(temporary_root, state.id);
+    assert(session.error == ERROR_NONE);
+    assert(delete_state(&session) == ERROR_NONE);
+    close_state(&session);
     assert(rmdir(temporary_root) == 0);
 }
 
@@ -175,4 +272,6 @@ void test_basic_suite(void)
     test_rootfs_cannot_escape_bundle();
     test_incomplete_config_is_rejected();
     test_container_state_round_trip();
+    test_state_rejects_symlink_paths();
+    test_state_session_holds_container_lock();
 }

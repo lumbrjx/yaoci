@@ -1,39 +1,42 @@
 #include "cmd_support.h"
 #include "logging.h"
-#include "ops.h"
+#include "state.h"
+#include "yaoci/process.h"
 
 /** Stop a failed start and synchronize its final lifecycle state. */
-static int cancel_start(const struct global_options *global,
-                        struct container_state *state,
-                        enum error_code error) {
-  enum error_code cleanup = terminate_process(state->process);
+static int cancel_start(struct state_session *session, enum error_code error) {
+  enum error_code cleanup = terminate_process(session->state.process);
   enum error_code saved = ERROR_NONE;
 
   if (cleanup)
     log_command_error("start cleanup", cleanup);
-  else {
-    state->status = CONTAINER_STOPPED;
-    saved = save_state(global->root, state);
-  }
+  else
+    saved = mark_state_stopped(session);
   if (saved)
     log_command_error("start state", saved);
+  close_state(session);
   return fail_command("start", error);
 }
 
 int cmd_start(const struct global_options *global,
                   const struct start_options *options) {
-  struct container_state state;
-  enum error_code error =
-      reconcile_container(global, options->container_id, &state);
+  struct state_session session =
+      open_state(global->root, options->container_id);
+  enum error_code error = session.error;
 
   if (error)
     return fail_command("start", error);
-  if (state.status != CONTAINER_CREATED)
+  if (session.state.status != CONTAINER_CREATED) {
+    close_state(&session);
     return fail_command("start", ERROR_CONTAINER_NOT_CREATED);
-  error = start_process(state.process, state.execution_channel);
+  }
+  error = start_process(session.state.process,
+                        session.state.execution_channel);
   if (error)
-    return cancel_start(global, &state, error);
-  state.status = CONTAINER_RUNNING;
-  error = save_state(global->root, &state);
-  return error ? cancel_start(global, &state, error) : 0;
+    return cancel_start(&session, error);
+  error = mark_state_running(&session);
+  if (error)
+    return cancel_start(&session, error);
+  close_state(&session);
+  return 0;
 }

@@ -46,6 +46,16 @@ struct dp_fd_io {
   enum error_code error;
 };
 
+#define DP_STORE_NAME_MAX 255
+
+/** Locked directory pair used for durable private storage. */
+struct dp_store {
+  int root;
+  int directory;
+  char name[DP_STORE_NAME_MAX + 1];
+  enum error_code error;
+};
+
 #define DP_SOCKET_PATH_MAX 108
 
 /** Unix socket creation policy. */
@@ -138,6 +148,22 @@ struct dp_fd_io dp_read(int descriptor, void *data, size_t size);
 
 /** Write the complete buffer, retrying interrupted transfers. */
 struct dp_fd_io dp_write(int descriptor, const void *data, size_t size);
+
+/** Open and exclusively lock one directory below a trusted state root. */
+struct dp_store dp_store_open(const char *root, const char *name, bool create);
+
+/** Open and verify one regular file relative to a locked store. */
+struct dp_fd_result dp_store_read(struct dp_store store, const char *name);
+
+/** Durably replace one regular file relative to a locked store. */
+enum error_code dp_store_replace(struct dp_store store, const char *name,
+                                 const void *data, size_t size);
+
+/** Remove a store's file and directory durably while retaining its lock. */
+enum error_code dp_store_remove(struct dp_store store, const char *name);
+
+/** Release a locked store and its directory descriptors. */
+void dp_store_close(struct dp_store store);
 
 /** Make descriptors 0, 1, and 2 safe to inherit across execution. */
 enum error_code dp_prepare_standard_io(void);

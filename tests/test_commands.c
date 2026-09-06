@@ -11,12 +11,12 @@
 #include <unistd.h>
 
 #include "logging.h"
-#include "ops.h"
 #include "parse.h"
 #include "yaoci/dp.h"
 #include "state.h"
 #include "yaoci/errors.h"
 #include "yaoci/oci_config.h"
+#include "yaoci/process.h"
 #include "yaoci/runtime.h"
 
 #include "tests.h"
@@ -66,6 +66,7 @@ static void test_start_keeps_failed_execution_out_of_running_state(void)
     struct start_options start = {"failed-start"};
     struct process_result created;
     struct container_state state;
+    struct state_session session;
 
     if (geteuid() != 0)
         return;
@@ -78,9 +79,11 @@ static void test_start_keeps_failed_execution_out_of_running_state(void)
            ERROR_NONE);
     assert(add_state(global.root, &state) == ERROR_NONE);
     assert(cmd_start(&global, &start) == 125);
-    assert(load_state(global.root, start.container_id, &state) == ERROR_NONE);
-    assert(state.status == CONTAINER_STOPPED);
-    assert(remove_state(global.root, start.container_id) == ERROR_NONE);
+    session = open_state(global.root, start.container_id);
+    assert(session.error == ERROR_NONE);
+    assert(session.state.status == CONTAINER_STOPPED);
+    assert(delete_state(&session) == ERROR_NONE);
+    close_state(&session);
     assert(rmdir(temporary_root) == 0);
 }
 

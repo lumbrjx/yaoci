@@ -23,6 +23,7 @@ PKG_CONFIG   ?= pkg-config
 OCISPEC_CFLAGS ?= $(shell $(PKG_CONFIG) --cflags ocispec 2>/dev/null)
 OCISPEC_LIBS   ?= $(shell $(PKG_CONFIG) --libs ocispec 2>/dev/null)
 CPPFLAGS     := -D_GNU_SOURCE -Iinclude -Isrc -MMD -MP $(OCISPEC_CFLAGS)
+LINT_CPPFLAGS := $(filter-out -MMD -MP,$(CPPFLAGS))
 CFLAGS       ?= -std=c11 -Wall -Wextra -Wpedantic -Werror -g -O0
 LDFLAGS      ?=
 LDLIBS       ?= $(OCISPEC_LIBS)
@@ -239,7 +240,7 @@ docker-test: docker-runtime-setup
 check: lint test rootfs-test
 
 lint:
-	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only $(APP_SRC) $(TEST_SRC)
+	$(CC) $(LINT_CPPFLAGS) $(CFLAGS) -fsyntax-only $(APP_SRC) $(TEST_SRC)
 
 debug:
 	$(MAKE) clean
@@ -258,6 +259,7 @@ format:
 
 clean:
 	rm -rf $(BUILD_DIR)
+	rm -f a-*.d
 
 help:
 	@printf '%s\n' \

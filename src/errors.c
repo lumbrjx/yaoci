@@ -107,6 +107,8 @@ const char *error_message(enum error_code code) {
     return "container state not found";
   case ERROR_STATE_INVALID:
     return "container state is invalid";
+  case ERROR_STATE_LOCK:
+    return "cannot lock container state";
   case ERROR_STATE_READ:
     return "cannot read container state";
   case ERROR_STATE_WRITE:

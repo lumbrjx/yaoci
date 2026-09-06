@@ -4,9 +4,9 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "ops.h"
 #include "process_kernel.h"
 #include "yaoci/dp.h"
+#include "yaoci/process.h"
 
 /** Resolve supported signal syntax into a POSIX signal number. */
 static enum error_code signal_number(const char *name, int *number) {

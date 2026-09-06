@@ -1,16 +1,19 @@
 #include "cmd_support.h"
-#include "ops.h"
+#include "state.h"
+#include "yaoci/process.h"
 
 int cmd_kill(const struct global_options *global,
                  const struct kill_options *options) {
-  struct container_state state;
-  enum error_code error =
-      reconcile_container(global, options->container_id, &state);
+  struct state_session session =
+      open_state(global->root, options->container_id);
+  enum error_code error = session.error;
 
   if (error)
     return fail_command("kill", error);
-  if (state.status == CONTAINER_STOPPED)
-    return fail_command("kill", ERROR_PROCESS_NOT_FOUND);
-  error = signal_process(state.process, options->signal);
+  if (session.state.status == CONTAINER_STOPPED)
+    error = ERROR_PROCESS_NOT_FOUND;
+  else
+    error = signal_process(session.state.process, options->signal);
+  close_state(&session);
   return error ? fail_command("kill", error) : 0;
 }

@@ -11,12 +11,12 @@
 #include <unistd.h>
 
 #include "logging.h"
-#include "ops.h"
 #include "parse.h"
 #include "yaoci/dp.h"
 #include "state.h"
 #include "yaoci/errors.h"
 #include "yaoci/oci_config.h"
+#include "yaoci/process.h"
 #include "yaoci/runtime.h"
 
 #include "tests.h"

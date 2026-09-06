@@ -1,6 +1,6 @@
-#include "ops.h"
 #include "process_resources.h"
 #include "process_spawn.h"
+#include "yaoci/process.h"
 
 /** Validate one process creation request before acquiring resources. */
 static enum error_code validate_request(struct process_request request) {
