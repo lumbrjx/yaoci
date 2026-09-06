@@ -35,7 +35,7 @@ static void test_commands_complete_the_container_lifecycle(void)
     assert(mkdtemp(temporary_root) != NULL);
     assert(snprintf(debug_path, sizeof(debug_path), "%s/debug", temporary_root) >
            0);
-    assert(configure_debug_capture(debug_path, 0, NULL) == 0);
+    assert(configure_debug_capture(debug_path, 0, NULL) == ERROR_NONE);
     assert(unlink(debug_path) == 0);
     assert(mkdir(debug_path, 0700) == 0);
     global.root = temporary_root;

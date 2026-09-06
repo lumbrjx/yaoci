@@ -37,7 +37,7 @@ TEST_OBJ     := $(TEST_SRC:%.c=$(OBJ_DIR)/%.o)
 DEPS         := $(APP_OBJ:.o=.d) $(TEST_OBJ:.o=.d)
 
 .DEFAULT_GOAL := build
-.PHONY: all build run test unit-test rootfs-test docker-runtime-setup docker-runtime-restore docker-test check clean debug release asan format lint help
+.PHONY: all build run test unit-test rootfs-test docker-runtime-setup docker-runtime-restore docker-test check check-boundaries clean debug release asan format lint help
 
 ifeq ($(strip $(OCISPEC_LIBS)$(LDLIBS)),)
 $(error libocispec is required. Install it so that 'pkg-config --libs ocispec' succeeds, or set OCISPEC_CFLAGS and LDLIBS explicitly.)
@@ -237,7 +237,10 @@ docker-test: docker-runtime-setup
 	sudo cat "$$capture"; \
 	echo 'yaoci: Docker integration test passed'
 
-check: lint test rootfs-test
+check: lint check-boundaries test rootfs-test
+
+check-boundaries:
+	sh scripts/check-dp-boundary.sh
 
 lint:
 	$(CC) $(LINT_CPPFLAGS) $(CFLAGS) -fsyntax-only $(APP_SRC) $(TEST_SRC)
@@ -273,6 +276,7 @@ help:
 	  '  docker-runtime-restore Restore Docker configuration saved by setup.' \
 	  '  docker-test always restores Docker and prints its captured runtime calls.' \
 	  '  check       Run syntax checks and unit tests.' \
+	  '  check-boundaries Reject raw platform calls outside dp modules.' \
 	  '  debug       Clean and build with debug flags.' \
 	  '  release     Clean and build an optimized release.' \
 	  '  asan        Clean and run tests with Address/UB sanitizers.' \

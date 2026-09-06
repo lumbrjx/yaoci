@@ -1,5 +1,5 @@
 #include "cmd_support.h"
-#include "logging.h"
+#include "output.h"
 #include "state.h"
 #include "yaoci/process.h"
 
@@ -9,11 +9,11 @@ static int cancel_start(struct state_session *session, enum error_code error) {
   enum error_code saved = ERROR_NONE;
 
   if (cleanup)
-    log_command_error("start cleanup", cleanup);
+    print_command_error("start cleanup", cleanup);
   else
     saved = mark_state_stopped(session);
   if (saved)
-    log_command_error("start state", saved);
+    print_command_error("start state", saved);
   close_state(session);
   return fail_command("start", error);
 }

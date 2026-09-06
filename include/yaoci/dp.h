@@ -67,6 +67,12 @@ struct dp_text {
   size_t size;
 };
 
+/** Public process output destination independent from descriptor numbers. */
+enum dp_output {
+  DP_OUTPUT_STANDARD,
+  DP_OUTPUT_ERROR,
+};
+
 #define DP_STORE_NAME_MAX 255
 
 /** Locked directory pair used for durable private storage. */
@@ -175,6 +181,11 @@ enum error_code dp_redirect_errors(const char *path);
 enum error_code dp_append_text(const char *path,
                                const struct dp_text *fragments,
                                size_t fragment_count);
+
+/** Deliver all text fragments to one public process output. */
+enum error_code dp_write_text(enum dp_output output,
+                              const struct dp_text *fragments,
+                              size_t fragment_count);
 
 /** Create a close-on-exec child-error pipe. */
 struct dp_pipe_result dp_make_pipe(void);

@@ -1,7 +1,73 @@
 #include <json-c/json.h>
-#include <stdio.h>
+#include <string.h>
 
 #include "output.h"
+#include "yaoci/dp.h"
+#include "yaoci/runtime.h"
+
+/** Describe one complete borrowed string for data-plane output. */
+static struct dp_text text(const char *value) {
+  return (struct dp_text){value, strlen(value)};
+}
+
+enum error_code print_usage(const char *program) {
+  struct dp_text message[3];
+
+  if (program == NULL)
+    return ERROR_INVALID_ARGUMENT;
+  message[0] = text("Usage: ");
+  message[1] = text(program);
+  message[2] = text(" <command> [options] <container-id>\n"
+                    "\nOCI runtime commands:\n"
+                    "  create [--bundle PATH] <container-id>  Create a "
+                    "container from a bundle.\n"
+                    "  start <container-id>                   Start a created "
+                    "container.\n"
+                    "  state <container-id>                   Write container "
+                    "state as JSON.\n"
+                    "  kill <container-id> <signal>           Send a signal to "
+                    "a container.\n"
+                    "  delete [--force] <container-id>        Delete a stopped "
+                    "container.\n"
+                    "  version                                Print runtime "
+                    "version information.\n");
+  return dp_write_text(DP_OUTPUT_STANDARD, message,
+                       sizeof(message) / sizeof(message[0]));
+}
+
+enum error_code print_version(void) {
+  struct dp_text message[] = {text(yaoci_version()), text("\n")};
+
+  return dp_write_text(DP_OUTPUT_STANDARD, message,
+                       sizeof(message) / sizeof(message[0]));
+}
+
+enum error_code print_error(const char *message) {
+  struct dp_text output[3];
+
+  if (message == NULL)
+    return ERROR_INVALID_ARGUMENT;
+  output[0] = text("yaoci: ");
+  output[1] = text(message);
+  output[2] = text("\n");
+  return dp_write_text(DP_OUTPUT_ERROR, output,
+                       sizeof(output) / sizeof(output[0]));
+}
+
+enum error_code print_command_error(const char *command,
+                                    enum error_code error) {
+  struct dp_text output[5];
+
+  if (command == NULL)
+    return ERROR_INVALID_ARGUMENT;
+  output[0] = text("yaoci: ");
+  output[1] = text(command);
+  output[2] = text(": ");
+  output[3] = text(error_message(error));
+  output[4] = text("\n");
+  return dp_write_text(DP_OUTPUT_ERROR, output,
+                       sizeof(output) / sizeof(output[0]));
+}
 
 /** Convert a lifecycle status to its OCI spelling. */
 static const char *status_name(enum container_status status) {
@@ -38,7 +104,8 @@ static json_object *build_state_output(const struct container_state *state) {
 enum error_code print_state(const struct container_state *state) {
   json_object *json;
   const char *contents;
-  int result;
+  struct dp_text output[2];
+  enum error_code error;
 
   if (state == NULL)
     return ERROR_INVALID_ARGUMENT;
@@ -46,7 +113,14 @@ enum error_code print_state(const struct container_state *state) {
   if (json == NULL)
     return ERROR_MEMORY;
   contents = json_object_to_json_string_ext(json, JSON_C_TO_STRING_PRETTY);
-  result = contents == NULL ? EOF : puts(contents);
+  if (contents == NULL) {
+    json_object_put(json);
+    return ERROR_OUTPUT;
+  }
+  output[0] = text(contents);
+  output[1] = text("\n");
+  error = dp_write_text(DP_OUTPUT_STANDARD, output,
+                        sizeof(output) / sizeof(output[0]));
   json_object_put(json);
-  return result == EOF ? ERROR_OUTPUT : ERROR_NONE;
+  return error;
 }

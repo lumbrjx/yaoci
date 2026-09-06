@@ -79,6 +79,22 @@ static enum error_code write_fragments(int descriptor,
   return ERROR_NONE;
 }
 
+enum error_code dp_write_text(enum dp_output output,
+                              const struct dp_text *fragments,
+                              size_t fragment_count) {
+  int descriptor;
+
+  if (fragments == NULL && fragment_count != 0)
+    return ERROR_INVALID_ARGUMENT;
+  if (output == DP_OUTPUT_STANDARD)
+    descriptor = STDOUT_FILENO;
+  else if (output == DP_OUTPUT_ERROR)
+    descriptor = STDERR_FILENO;
+  else
+    return ERROR_INVALID_ARGUMENT;
+  return write_fragments(descriptor, fragments, fragment_count);
+}
+
 enum error_code dp_append_text(const char *path,
                                const struct dp_text *fragments,
                                size_t fragment_count) {

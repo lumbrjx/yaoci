@@ -2,6 +2,7 @@
 
 #include "cmd_support.h"
 #include "logging.h"
+#include "output.h"
 #include "state.h"
 #include "yaoci/dp.h"
 #include "yaoci/oci_config.h"
@@ -13,7 +14,7 @@ static int cancel_create(struct process_identity process,
   enum error_code cleanup_error = terminate_process(process);
 
   if (cleanup_error)
-    log_command_error("create cleanup", cleanup_error);
+    print_command_error("create cleanup", cleanup_error);
   return fail_command("create", error);
 }
 
@@ -59,7 +60,7 @@ static struct process_result create_bundle_process(const char *bundle) {
   }
   error = capture_config(config);
   if (error)
-    log_command_error("debug capture", error);
+    print_command_error("debug capture", error);
   error = validate_config(config);
   if (!error)
     error = resolve_rootfs(bundle, config, rootfs);

@@ -79,6 +79,10 @@ const char *error_message(enum error_code code) {
     return "non-Linux OCI configuration is unsupported";
   case ERROR_CONFIG_CAPTURE:
     return "cannot capture OCI configuration";
+  case ERROR_LOG_CONFIGURE:
+    return "cannot configure runtime log";
+  case ERROR_DEBUG_CAPTURE:
+    return "cannot configure debug capture";
   case ERROR_OUTPUT:
     return "cannot write command output";
   case ERROR_MEMORY:
