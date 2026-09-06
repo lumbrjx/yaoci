@@ -4,7 +4,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <sys/types.h>
+
+#include <linux/limits.h>
 
 #include "yaoci/errors.h"
 
@@ -44,6 +47,24 @@ struct dp_pipe_result {
 struct dp_fd_io {
   size_t size;
   enum error_code error;
+};
+
+/** Parser-ready stream opened from a validated bundle configuration. */
+struct dp_stream_result {
+  FILE *stream;
+  enum error_code error;
+};
+
+/** Canonical path produced by a validated filesystem lookup. */
+struct dp_path_result {
+  char path[PATH_MAX];
+  enum error_code error;
+};
+
+/** One borrowed fragment of a text record. */
+struct dp_text {
+  const char *data;
+  size_t size;
 };
 
 #define DP_STORE_NAME_MAX 255
@@ -136,6 +157,24 @@ enum dp_namespace {
 
 /** Open a directory for safe rootfs entry. */
 struct dp_fd_result dp_open_root(const char *path);
+
+/** Open and validate config.json below a bundle directory. */
+struct dp_stream_result dp_open_config(const char *bundle);
+
+/** Close a configuration stream after parsing. */
+enum error_code dp_close_config(FILE *stream);
+
+/** Resolve a configured root path and enforce relative bundle containment. */
+struct dp_path_result dp_resolve_root(const char *bundle,
+                                      const char *configured_path);
+
+/** Redirect process diagnostics to an append-only file. */
+enum error_code dp_redirect_errors(const char *path);
+
+/** Append all fragments as one logical text record. */
+enum error_code dp_append_text(const char *path,
+                               const struct dp_text *fragments,
+                               size_t fragment_count);
 
 /** Create a close-on-exec child-error pipe. */
 struct dp_pipe_result dp_make_pipe(void);

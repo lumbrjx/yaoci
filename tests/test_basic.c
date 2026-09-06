@@ -143,6 +143,43 @@ static void test_incomplete_config_is_rejected(void)
     free_config(config);
 }
 
+static void test_config_symlink_is_rejected(void)
+{
+    char temporary_bundle[] = "/tmp/yaoci-config-link.XXXXXX";
+    char config_path[PATH_MAX];
+    oci_config *config = NULL;
+
+    assert(mkdtemp(temporary_bundle) != NULL);
+    assert(snprintf(config_path, sizeof(config_path), "%s/config.json",
+                    temporary_bundle) > 0);
+    assert(symlink("/etc/passwd", config_path) == 0);
+    assert(load_config(temporary_bundle, &config) == ERROR_CONFIG_OPEN);
+    assert(config == NULL);
+    assert(unlink(config_path) == 0);
+    assert(rmdir(temporary_bundle) == 0);
+}
+
+static void test_data_plane_appends_complete_text(void)
+{
+    char path[] = "/tmp/yaoci-log.XXXXXX";
+    char content[16] = {0};
+    struct dp_text fragments[] = {
+        {"first", 5}, {" ", 1}, {"second\n", 7}};
+    int descriptor = mkstemp(path);
+
+    assert(descriptor >= 0);
+    assert(close(descriptor) == 0);
+    assert(dp_append_text(path, fragments,
+                          sizeof(fragments) / sizeof(fragments[0])) ==
+           ERROR_NONE);
+    descriptor = open(path, O_RDONLY);
+    assert(descriptor >= 0);
+    assert(read(descriptor, content, sizeof(content)) == 13);
+    assert(strcmp(content, "first second\n") == 0);
+    assert(close(descriptor) == 0);
+    assert(unlink(path) == 0);
+}
+
 static void test_container_state_round_trip(void)
 {
     char temporary_root[] = "/tmp/yaoci-state.XXXXXX";
@@ -271,6 +308,8 @@ void test_basic_suite(void)
     test_config_is_loaded();
     test_rootfs_cannot_escape_bundle();
     test_incomplete_config_is_rejected();
+    test_config_symlink_is_rejected();
+    test_data_plane_appends_complete_text();
     test_container_state_round_trip();
     test_state_rejects_symlink_paths();
     test_state_session_holds_container_lock();

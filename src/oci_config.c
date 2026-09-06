@@ -1,11 +1,6 @@
-#include <fcntl.h>
 #include <limits.h>
-#include <stdbool.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 #include <ocispec/runtime_spec_schema_config_schema.h>
 
@@ -14,10 +9,8 @@
 
 enum error_code load_config(const char *bundle, oci_config **config) {
   char *parse_error = NULL;
-  FILE *stream;
-  struct stat stat_buffer;
-  int bundle_fd;
-  int config_fd;
+  struct dp_stream_result input;
+  enum error_code close_error;
 
   if (config == NULL || bundle == NULL) {
     return ERROR_INVALID_ARGUMENT;
@@ -25,39 +18,20 @@ enum error_code load_config(const char *bundle, oci_config **config) {
 
   *config = NULL;
 
-  bundle_fd = open(bundle, O_RDONLY);
-  if (bundle_fd == -1) {
-    return ERROR_BUNDLE_OPEN;
-  }
-  if (fstat(bundle_fd, &stat_buffer) == -1 || !S_ISDIR(stat_buffer.st_mode)) {
-    close(bundle_fd);
-    return ERROR_BUNDLE_NOT_DIRECTORY;
-  }
-
-  config_fd = openat(bundle_fd, "config.json", O_RDONLY);
-  close(bundle_fd);
-  if (config_fd == -1) {
-    return ERROR_CONFIG_OPEN;
-  }
-  if (fstat(config_fd, &stat_buffer) == -1 || !S_ISREG(stat_buffer.st_mode)) {
-    close(config_fd);
-    return ERROR_CONFIG_NOT_REGULAR;
-  }
-
-  stream = fdopen(config_fd, "r");
-  if (stream == NULL) {
-    close(config_fd);
-    return ERROR_CONFIG_STREAM;
-  }
-
-  *config = runtime_spec_schema_config_schema_parse_file_stream(stream, NULL,
+  input = dp_open_config(bundle);
+  if (input.error)
+    return input.error;
+  *config = runtime_spec_schema_config_schema_parse_file_stream(input.stream, NULL,
                                                                 &parse_error);
-  fclose(stream);
+  close_error = dp_close_config(input.stream);
   free(parse_error);
-  if (*config == NULL) {
+  if (*config == NULL)
     return ERROR_CONFIG_PARSE;
+  if (close_error) {
+    free_config(*config);
+    *config = NULL;
+    return close_error;
   }
-
   return ERROR_NONE;
 }
 
@@ -108,44 +82,20 @@ const char *config_rootfs(const oci_config *config) {
   return config->root->path;
 }
 
-/** Return whether path is the bundle itself or one of its descendants. */
-static bool inside_bundle(const char *bundle, const char *path) {
-  size_t length = strlen(bundle);
-
-  if (strcmp(bundle, "/") == 0)
-    return *path == '/';
-  return strncmp(bundle, path, length) == 0 &&
-         (path[length] == '\0' || path[length] == '/');
-}
-
 enum error_code resolve_rootfs(const char *bundle, const oci_config *config,
                                char path[PATH_MAX]) {
-  char bundle_path[PATH_MAX];
-  char candidate[PATH_MAX];
+  struct dp_path_result resolved;
   const char *configured_path;
-  struct stat metadata;
-  int length;
 
   if (bundle == NULL || config == NULL || path == NULL)
     return ERROR_INVALID_ARGUMENT;
   configured_path = config_rootfs(config);
   if (configured_path == NULL || *configured_path == '\0')
     return ERROR_ROOT_PATH_REQUIRED;
-  if (realpath(bundle, bundle_path) == NULL)
-    return ERROR_ROOTFS_RESOLVE;
-  if (*configured_path == '/') {
-    length = snprintf(candidate, sizeof(candidate), "%s", configured_path);
-  } else {
-    length = snprintf(candidate, sizeof(candidate), "%s/%s", bundle_path,
-                      configured_path);
-  }
-  if (length < 0 || length >= PATH_MAX || realpath(candidate, path) == NULL)
-    return ERROR_ROOTFS_RESOLVE;
-  if (*configured_path != '/' && !inside_bundle(bundle_path, path))
-    return ERROR_ROOTFS_OUTSIDE_BUNDLE;
-  if (stat(path, &metadata) == -1)
-    return ERROR_ROOTFS_RESOLVE;
-  return S_ISDIR(metadata.st_mode) ? ERROR_NONE : ERROR_ROOTFS_NOT_DIRECTORY;
+  resolved = dp_resolve_root(bundle, configured_path);
+  if (!resolved.error)
+    memcpy(path, resolved.path, sizeof(resolved.path));
+  return resolved.error;
 }
 
 struct process_settings config_process(const oci_config *config) {
