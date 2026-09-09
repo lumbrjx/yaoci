@@ -19,7 +19,9 @@ enum error_code print_usage(const char *program) {
   message[1] = text(program);
   message[2] = text(" <command> [options] <container-id>\n"
                     "\nOCI runtime commands:\n"
-                    "  create [--bundle PATH] <container-id>  Create a "
+                    "  create [--bundle PATH] [--pid-file PATH] "
+                    "<container-id>\n"
+                    "                                            Create a "
                     "container from a bundle.\n"
                     "  start <container-id>                   Start a created "
                     "container.\n"

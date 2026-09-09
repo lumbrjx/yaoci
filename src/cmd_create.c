@@ -10,12 +10,28 @@
 
 /** Terminate a partially created container and report its primary error. */
 static int cancel_create(struct process_identity process,
+                         struct dp_pid_file *pid_file,
                          enum error_code error) {
-  enum error_code cleanup_error = terminate_process(process);
+  enum error_code cleanup_error = dp_discard_pid_file(pid_file);
 
+  if (cleanup_error)
+    print_command_error("create PID cleanup", cleanup_error);
+  cleanup_error = terminate_process(process);
   if (cleanup_error)
     print_command_error("create cleanup", cleanup_error);
   return fail_command("create", error);
+}
+
+/** Remove state persisted by a CREATE whose final publication failed. */
+static enum error_code remove_created_state(const char *root,
+                                            const char *container_id) {
+  struct state_session session = open_state(root, container_id);
+  enum error_code error = session.error;
+
+  if (!error)
+    error = delete_state(&session);
+  close_state(&session);
+  return error;
 }
 
 /** Deliver a terminal master to the requested console socket. */
@@ -78,18 +94,37 @@ static struct process_result create_bundle_process(const char *bundle) {
 int cmd_create(const struct global_options *global,
                    const struct create_options *options) {
   struct process_result created = create_bundle_process(options->bundle);
+  struct dp_pid_file pid_file = {0};
   struct container_state state;
   enum error_code error;
+  bool state_saved = false;
 
   if (created.error)
     return fail_command("create", created.error);
   error = deliver_terminal(&created.terminal_master,
                            options->console_socket);
   if (error)
-    return cancel_create(created.process, error);
+    return cancel_create(created.process, &pid_file, error);
+  if (options->pid_file != NULL) {
+    pid_file = dp_prepare_pid_file(options->pid_file, created.process.id);
+    error = pid_file.error;
+  }
+  if (error)
+    return cancel_create(created.process, &pid_file, error);
   error = init_state(&state, options->container_id, options->bundle,
                      created.process, created.execution_channel);
-  if (!error)
+  if (!error) {
     error = add_state(global->root, &state);
-  return error ? cancel_create(created.process, error) : 0;
+    state_saved = !error;
+  }
+  if (!error && options->pid_file != NULL)
+    error = dp_commit_pid_file(&pid_file);
+  if (error && state_saved) {
+    enum error_code cleanup =
+        remove_created_state(global->root, options->container_id);
+
+    if (cleanup)
+      print_command_error("create state cleanup", cleanup);
+  }
+  return error ? cancel_create(created.process, &pid_file, error) : 0;
 }

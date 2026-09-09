@@ -28,6 +28,7 @@ struct create_options {
   const char *bundle;
   const char *container_id;
   const char *console_socket;
+  const char *pid_file;
 };
 
 struct start_options {

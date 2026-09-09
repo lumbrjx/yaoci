@@ -25,6 +25,9 @@ static void test_commands_complete_the_container_lifecycle(void)
 {
     char temporary_root[] = "/tmp/yaoci-commands.XXXXXX";
     char debug_path[PATH_MAX];
+    char invalid_root[PATH_MAX];
+    char pid_path[PATH_MAX];
+    char pid_text[32] = {0};
     struct global_options global = {0};
     struct create_options create = {
         .bundle = "tests/fixtures/sleep", .container_id = "command-test"};
@@ -35,22 +38,51 @@ static void test_commands_complete_the_container_lifecycle(void)
     assert(mkdtemp(temporary_root) != NULL);
     assert(snprintf(debug_path, sizeof(debug_path), "%s/debug", temporary_root) >
            0);
+    assert(snprintf(invalid_root, sizeof(invalid_root), "%s/not-a-directory",
+                    temporary_root) > 0);
+    assert(snprintf(pid_path, sizeof(pid_path), "%s/container.pid",
+                    temporary_root) > 0);
+    create.pid_file = pid_path;
     assert(configure_debug_capture(debug_path, 0, NULL) == ERROR_NONE);
     assert(unlink(debug_path) == 0);
     assert(mkdir(debug_path, 0700) == 0);
     global.root = temporary_root;
     if (geteuid() != 0) {
         assert(cmd_create(&global, &create) == 125);
+        assert(access(pid_path, F_OK) == -1 && errno == ENOENT);
         assert(rmdir(debug_path) == 0);
         assert(rmdir(temporary_root) == 0);
         return;
     }
     assert(cmd_create(&global, &create) == 0);
+    {
+        struct state_session session =
+            open_state(global.root, create.container_id);
+        int descriptor = open(pid_path, O_RDONLY);
+
+        assert(session.error == ERROR_NONE);
+        assert(descriptor >= 0);
+        assert(read(descriptor, pid_text, sizeof(pid_text) - 1) > 0);
+        assert(strtol(pid_text, NULL, 10) == (long)session.state.process.id);
+        assert(close(descriptor) == 0);
+        close_state(&session);
+    }
     assert(cmd_start(&global, &start) == 0);
     assert(cmd_delete(&global, &delete) == 125);
     assert(cmd_kill(&global, &kill) == 0);
     delete.force = true;
     assert(cmd_delete(&global, &delete) == 0);
+    assert(unlink(pid_path) == 0);
+    {
+        int descriptor = open(invalid_root, O_WRONLY | O_CREAT | O_EXCL, 0600);
+
+        assert(descriptor >= 0);
+        assert(close(descriptor) == 0);
+    }
+    global.root = invalid_root;
+    assert(cmd_create(&global, &create) == 125);
+    assert(access(pid_path, F_OK) == -1 && errno == ENOENT);
+    assert(unlink(invalid_root) == 0);
     assert(rmdir(debug_path) == 0);
     assert(rmdir(temporary_root) == 0);
 }

@@ -9,7 +9,7 @@ int parse_create_options(int argc, char *argv[], struct create_options *options,
       {"bundle", required_argument, NULL, 'b'},
       {"console-socket", required_argument, NULL, 'c'},
       {"pidfd-socket", required_argument, NULL, 1},
-      {"pid-file", required_argument, NULL, 1},
+      {"pid-file", required_argument, NULL, 'p'},
       {"no-pivot", no_argument, NULL, 1},
       {"no-new-keyring", no_argument, NULL, 1},
       {"preserve-fds", required_argument, NULL, 1},
@@ -19,19 +19,27 @@ int parse_create_options(int argc, char *argv[], struct create_options *options,
 
   options->bundle = ".";
   options->container_id = NULL;
+  options->console_socket = NULL;
+  options->pid_file = NULL;
   opterr = 0;
   optind = 1;
   while ((option = getopt_long(argc, argv, "b:c:", long_options, NULL)) != -1) {
-    if (option == 'b' || option == 'c') {
+    if (option == 'b' || option == 'c' || option == 'p') {
       if (optarg[0] == '\0') {
-        *error = option == 'b' ? "--bundle requires a path"
-                               : "--console-socket requires a path";
+        if (option == 'b')
+          *error = "--bundle requires a path";
+        else if (option == 'c')
+          *error = "--console-socket requires a path";
+        else
+          *error = "--pid-file requires a path";
         return -1;
       }
       if (option == 'b')
         options->bundle = optarg;
-      else
+      else if (option == 'c')
         options->console_socket = optarg;
+      else
+        options->pid_file = optarg;
     } else if (option != 1) {
       *error = "unknown option";
       return -1;

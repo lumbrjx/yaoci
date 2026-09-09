@@ -103,6 +103,14 @@ const char *error_message(enum error_code code) {
     return "cannot start container process";
   case ERROR_PROCESS_CLEANUP:
     return "cannot clean up container process";
+  case ERROR_PID_FILE_PATH:
+    return "invalid PID file path";
+  case ERROR_PID_FILE_EXISTS:
+    return "PID file already exists";
+  case ERROR_PID_FILE_WRITE:
+    return "cannot publish PID file";
+  case ERROR_PID_FILE_REMOVE:
+    return "cannot discard PID file";
   case ERROR_STATE_ID:
     return "invalid container ID";
   case ERROR_STATE_EXISTS:

@@ -43,12 +43,17 @@ static void test_command_parsing(void)
         "yaoci", "--root", "/run/containerd/runc/moby", "--log",
         "/run/containerd/log.json", "--log-format", "json", "create",
         "--bundle", "bundle", "--pid-file", "/run/containerd/pid", "id"};
+    char *empty_pid_argv[] = {"yaoci", "create", "--pid-file", "", "id"};
 
     assert(parse_command_line(5, create_argv, &request, &error) == 0);
     assert(request.command == COMMAND_CREATE);
     assert(strcmp(request.global.root, "/run/yaoci") == 0);
     assert(strcmp(request.options.create.bundle, "bundle") == 0);
+    assert(request.options.create.pid_file == NULL);
     assert(strcmp(request.options.create.container_id, "id") == 0);
+
+    assert(parse_command_line(5, empty_pid_argv, &request, &error) == -1);
+    assert(strcmp(error, "--pid-file requires a path") == 0);
 
     assert(parse_command_line(13, docker_create_argv, &request, &error) == 0);
     assert(request.command == COMMAND_CREATE);
@@ -56,6 +61,8 @@ static void test_command_parsing(void)
     assert(strcmp(request.global.log_path, "/run/containerd/log.json") == 0);
     assert(strcmp(request.global.log_format, "json") == 0);
     assert(strcmp(request.options.create.bundle, "bundle") == 0);
+    assert(strcmp(request.options.create.pid_file, "/run/containerd/pid") ==
+           0);
     assert(strcmp(request.options.create.container_id, "id") == 0);
 
     assert(parse_command_line(3, start_argv, &request, &error) == 0);
@@ -178,6 +185,87 @@ static void test_data_plane_appends_complete_text(void)
     assert(strcmp(content, "first second\n") == 0);
     assert(close(descriptor) == 0);
     assert(unlink(path) == 0);
+}
+
+static void test_pid_file_transaction(void)
+{
+    char temporary_root[] = "/tmp/yaoci-pid-file.XXXXXX";
+    char pid_path[PATH_MAX];
+    char contents[32] = {0};
+    struct dp_pid_file publication;
+    int descriptor;
+    int length;
+
+    assert(mkdtemp(temporary_root) != NULL);
+    assert(snprintf(pid_path, sizeof(pid_path), "%s/container.pid",
+                    temporary_root) > 0);
+    publication = dp_prepare_pid_file(pid_path, getpid());
+    assert(publication.error == ERROR_NONE);
+    assert(access(pid_path, F_OK) == -1 && errno == ENOENT);
+    assert(dp_commit_pid_file(&publication) == ERROR_NONE);
+    descriptor = open(pid_path, O_RDONLY);
+    assert(descriptor >= 0);
+    length = (int)read(descriptor, contents, sizeof(contents) - 1);
+    assert(length > 0);
+    assert(close(descriptor) == 0);
+    assert(strtol(contents, NULL, 10) == (long)getpid());
+    assert(dp_discard_pid_file(&publication) == ERROR_NONE);
+    assert(unlink(pid_path) == 0);
+
+    publication = dp_prepare_pid_file(pid_path, getpid());
+    assert(publication.error == ERROR_NONE);
+    assert(dp_discard_pid_file(&publication) == ERROR_NONE);
+    assert(access(pid_path, F_OK) == -1 && errno == ENOENT);
+    assert(rmdir(temporary_root) == 0);
+}
+
+static void test_pid_file_rejects_existing_target(void)
+{
+    char temporary_root[] = "/tmp/yaoci-pid-existing.XXXXXX";
+    char invalid_path[PATH_MAX];
+    char pid_path[PATH_MAX];
+    char contents[8] = {0};
+    struct dp_pid_file publication;
+    int descriptor;
+
+    assert(mkdtemp(temporary_root) != NULL);
+    assert(snprintf(pid_path, sizeof(pid_path), "%s/container.pid",
+                    temporary_root) > 0);
+    descriptor = open(pid_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    assert(descriptor >= 0);
+    assert(write(descriptor, "owned\n", 6) == 6);
+    assert(close(descriptor) == 0);
+    publication = dp_prepare_pid_file(pid_path, getpid());
+    assert(publication.error == ERROR_PID_FILE_EXISTS);
+    descriptor = open(pid_path, O_RDONLY);
+    assert(descriptor >= 0);
+    assert(read(descriptor, contents, sizeof(contents) - 1) == 6);
+    assert(strcmp(contents, "owned\n") == 0);
+    assert(close(descriptor) == 0);
+    assert(unlink(pid_path) == 0);
+    publication = dp_prepare_pid_file(pid_path, getpid());
+    assert(publication.error == ERROR_NONE);
+    descriptor = open(pid_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    assert(descriptor >= 0);
+    assert(write(descriptor, "raced\n", 6) == 6);
+    assert(close(descriptor) == 0);
+    assert(dp_commit_pid_file(&publication) == ERROR_PID_FILE_EXISTS);
+    memset(contents, 0, sizeof(contents));
+    descriptor = open(pid_path, O_RDONLY);
+    assert(descriptor >= 0);
+    assert(read(descriptor, contents, sizeof(contents) - 1) == 6);
+    assert(strcmp(contents, "raced\n") == 0);
+    assert(close(descriptor) == 0);
+    assert(unlink(pid_path) == 0);
+    assert(symlink("/etc/passwd", pid_path) == 0);
+    publication = dp_prepare_pid_file(pid_path, getpid());
+    assert(publication.error == ERROR_PID_FILE_EXISTS);
+    assert(unlink(pid_path) == 0);
+    assert(snprintf(invalid_path, sizeof(invalid_path), "%s/missing/pid",
+                    temporary_root) > 0);
+    publication = dp_prepare_pid_file(invalid_path, getpid());
+    assert(publication.error == ERROR_PID_FILE_PATH);
+    assert(rmdir(temporary_root) == 0);
 }
 
 static void test_container_state_round_trip(void)
@@ -310,6 +398,8 @@ void test_basic_suite(void)
     test_incomplete_config_is_rejected();
     test_config_symlink_is_rejected();
     test_data_plane_appends_complete_text();
+    test_pid_file_transaction();
+    test_pid_file_rejects_existing_target();
     test_container_state_round_trip();
     test_state_rejects_symlink_paths();
     test_state_session_holds_container_lock();

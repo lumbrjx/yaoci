@@ -75,6 +75,17 @@ enum dp_output {
 
 #define DP_STORE_NAME_MAX 255
 
+#define DP_PID_FILE_NAME_MAX 255
+
+/** Prepared PID publication owned by the data plane until commit or discard. */
+struct dp_pid_file {
+  int directory;
+  bool prepared;
+  char temporary[DP_PID_FILE_NAME_MAX + 1];
+  char target[DP_PID_FILE_NAME_MAX + 1];
+  enum error_code error;
+};
+
 /** Locked directory pair used for durable private storage. */
 struct dp_store {
   int root;
@@ -198,6 +209,15 @@ struct dp_fd_io dp_read(int descriptor, void *data, size_t size);
 
 /** Write the complete buffer, retrying interrupted transfers. */
 struct dp_fd_io dp_write(int descriptor, const void *data, size_t size);
+
+/** Prepare a durable PID file without making its target path visible. */
+struct dp_pid_file dp_prepare_pid_file(const char *path, pid_t process);
+
+/** Atomically publish a prepared PID file without replacing another file. */
+enum error_code dp_commit_pid_file(struct dp_pid_file *file);
+
+/** Discard an unpublished PID file and release its resources. */
+enum error_code dp_discard_pid_file(struct dp_pid_file *file);
 
 /** Open and exclusively lock one directory below a trusted state root. */
 struct dp_store dp_store_open(const char *root, const char *name, bool create);
