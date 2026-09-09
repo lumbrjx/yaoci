@@ -13,7 +13,8 @@ int main(int argc, char *argv[]) {
     return 2;
   }
 
-  error = configure_runtime_log(request.global.log_path);
+  error = configure_runtime_log(request.global.log_path,
+                                request.global.log_format);
   if (error) {
     print_error(error_message(error));
     return 125;

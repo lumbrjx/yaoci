@@ -9,12 +9,13 @@
 struct creation_files {
   int rootfs;
   int errors[2];
+  int start_gate[2];
   int terminal_master;
   int terminal_slave;
   enum error_code error;
 };
 
-/** Acquire rootfs, child-error, and optional terminal resources. */
+/** Acquire rootfs, process handoff, and optional terminal resources. */
 struct creation_files open_creation_files(const char *rootfs, bool terminal);
 
 /** Close every resource held by a creation bundle. */

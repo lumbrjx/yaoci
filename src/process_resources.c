@@ -19,6 +19,17 @@ static enum error_code open_error_pipe(int descriptors[2]) {
   return ERROR_NONE;
 }
 
+/** Open the gate that holds a prepared child until START. */
+static enum error_code open_start_gate(int descriptors[2]) {
+  struct dp_pipe_result result = dp_make_pipe();
+
+  if (result.error)
+    return result.error;
+  descriptors[0] = result.read_end;
+  descriptors[1] = result.write_end;
+  return ERROR_NONE;
+}
+
 /** Add a PTY pair to the resources needed by a terminal child. */
 static enum error_code open_terminal(struct creation_files *files) {
   struct dp_terminal_pair pair = dp_open_terminal();
@@ -34,12 +45,15 @@ void close_creation_files(struct creation_files files) {
   dp_close(files.rootfs);
   dp_close(files.errors[0]);
   dp_close(files.errors[1]);
+  dp_close(files.start_gate[0]);
+  dp_close(files.start_gate[1]);
   dp_close_terminal(files.terminal_master);
   dp_close_terminal(files.terminal_slave);
 }
 
 struct creation_files open_creation_files(const char *rootfs, bool terminal) {
-  struct creation_files files = {-1, {-1, -1}, -1, -1, ERROR_NONE};
+  struct creation_files files = {
+      -1, {-1, -1}, {-1, -1}, -1, -1, ERROR_NONE};
 
   files.error = dp_prepare_standard_io();
   if (files.error)
@@ -50,6 +64,11 @@ struct creation_files open_creation_files(const char *rootfs, bool terminal) {
     return files;
   }
   files.error = open_error_pipe(files.errors);
+  if (files.error) {
+    close_creation_files(files);
+    return files;
+  }
+  files.error = open_start_gate(files.start_gate);
   if (files.error) {
     close_creation_files(files);
     return files;

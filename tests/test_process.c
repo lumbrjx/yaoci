@@ -303,6 +303,25 @@ static void test_process_reports_execution_failure(void)
     assert(terminate_process(created.process) == ERROR_NONE);
 }
 
+static void test_pid_namespace_process_reaches_created_state(void)
+{
+    char *arguments[] = {"/yaoci-executable-that-does-not-exist", NULL};
+    struct process_settings settings = {
+        .arguments = arguments,
+        .directory = "/",
+        .namespaces = DP_NAMESPACE_PID};
+    struct process_request request = {settings, "/"};
+    struct process_result created;
+
+    if (geteuid() != 0)
+        return;
+    created = create_process(request);
+    assert(created.error == ERROR_NONE);
+    assert(start_process(created.process, created.execution_channel) ==
+           ERROR_PROCESS_START);
+    assert(terminate_process(created.process) == ERROR_NONE);
+}
+
 void test_process_suite(void)
 {
     test_process_operations_complete_the_lifecycle();
@@ -313,4 +332,5 @@ void test_process_suite(void)
     test_terminal_process_is_created();
     test_process_inherits_standard_output();
     test_process_reports_execution_failure();
+    test_pid_namespace_process_reaches_created_state();
 }

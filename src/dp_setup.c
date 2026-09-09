@@ -105,10 +105,6 @@ enum error_code dp_attach_terminal(int slave) {
   return error;
 }
 
-enum error_code dp_suspend_self(void) {
-  return raise(SIGSTOP) == 0 ? ERROR_NONE : ERROR_PROCESS_CREATE;
-}
-
 enum error_code dp_execute(char **arguments, char **environment) {
   char *empty_environment[] = {NULL};
 

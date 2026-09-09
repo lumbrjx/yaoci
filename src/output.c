@@ -1,6 +1,7 @@
 #include <json-c/json.h>
 #include <string.h>
 
+#include "logging.h"
 #include "output.h"
 #include "yaoci/dp.h"
 #include "yaoci/runtime.h"
@@ -45,30 +46,16 @@ enum error_code print_version(void) {
 }
 
 enum error_code print_error(const char *message) {
-  struct dp_text output[3];
-
   if (message == NULL)
     return ERROR_INVALID_ARGUMENT;
-  output[0] = text("yaoci: ");
-  output[1] = text(message);
-  output[2] = text("\n");
-  return dp_write_text(DP_OUTPUT_ERROR, output,
-                       sizeof(output) / sizeof(output[0]));
+  return log_runtime_error(NULL, message);
 }
 
 enum error_code print_command_error(const char *command,
                                     enum error_code error) {
-  struct dp_text output[5];
-
   if (command == NULL)
     return ERROR_INVALID_ARGUMENT;
-  output[0] = text("yaoci: ");
-  output[1] = text(command);
-  output[2] = text(": ");
-  output[3] = text(error_message(error));
-  output[4] = text("\n");
-  return dp_write_text(DP_OUTPUT_ERROR, output,
-                       sizeof(output) / sizeof(output[0]));
+  return log_runtime_error(command, error_message(error));
 }
 
 /** Convert a lifecycle status to its OCI spelling. */

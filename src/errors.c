@@ -81,6 +81,8 @@ const char *error_message(enum error_code code) {
     return "cannot capture OCI configuration";
   case ERROR_LOG_CONFIGURE:
     return "cannot configure runtime log";
+  case ERROR_LOG_FORMAT:
+    return "unsupported runtime log format";
   case ERROR_DEBUG_CAPTURE:
     return "cannot configure debug capture";
   case ERROR_OUTPUT:

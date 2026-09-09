@@ -12,6 +12,7 @@ struct child_handoff {
   pid_t child;
   int error_channel;
   int execution_channel;
+  int start_gate;
   int terminal_master;
   enum error_code error;
 };

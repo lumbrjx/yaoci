@@ -13,10 +13,6 @@ struct open_log_request {
   int descriptor;
 };
 
-struct redirect_request {
-  int source;
-};
-
 /** Attempt to open one append-only log destination. */
 static struct dp_attempt open_log_attempt(void *context) {
   struct open_log_request *request = context;
@@ -36,31 +32,6 @@ static struct dp_fd_result open_log(const char *path) {
 
   error = dp_run(open_log_attempt, &request, (struct dp_policy){3, 100});
   return (struct dp_fd_result){request.descriptor, error};
-}
-
-/** Attempt to replace standard error with an opened log destination. */
-static struct dp_attempt redirect_attempt(void *context) {
-  struct redirect_request *request = context;
-
-  if (dup2(request->source, STDERR_FILENO) >= 0)
-    return (struct dp_attempt){ERROR_NONE, false};
-  return (struct dp_attempt){ERROR_OUTPUT, errno == EINTR};
-}
-
-enum error_code dp_redirect_errors(const char *path) {
-  struct dp_fd_result log;
-  struct redirect_request request;
-  enum error_code error;
-
-  if (path == NULL || *path == '\0')
-    return ERROR_INVALID_ARGUMENT;
-  log = open_log(path);
-  if (log.error)
-    return log.error;
-  request.source = log.descriptor;
-  error = dp_run(redirect_attempt, &request, (struct dp_policy){3, 100});
-  close(log.descriptor);
-  return error;
 }
 
 /** Deliver every fragment to an already-opened log destination. */

@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <stdio.h>
 #include <string.h>
@@ -21,6 +22,12 @@ struct lock_request {
   int descriptor;
 };
 
+struct root_ancestor {
+  int descriptor;
+  size_t path_length;
+  enum error_code error;
+};
+
 /** Return whether a name is exactly one safe directory component. */
 static bool valid_name(const char *name) {
   return name != NULL && *name != '\0' && strcmp(name, ".") != 0 &&
@@ -28,14 +35,127 @@ static bool valid_name(const char *name) {
          strlen(name) <= DP_STORE_NAME_MAX;
 }
 
-/** Open the root directory without following its final path component. */
+/** Open or create one child directory without following symbolic links. */
+static struct dp_fd_result open_root_component(int parent, const char *name) {
+  int descriptor;
+
+  if (mkdirat(parent, name, 0700) == -1 && errno != EEXIST)
+    return (struct dp_fd_result){-1, ERROR_STATE_WRITE};
+  descriptor =
+      openat(parent, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  return descriptor < 0 ? (struct dp_fd_result){-1, ERROR_STATE_WRITE}
+                        : (struct dp_fd_result){descriptor, ERROR_NONE};
+}
+
+/** Return the length of a path after removing its final component. */
+static size_t parent_path_length(const char *path, size_t length) {
+  while (length > 0 && path[length - 1] != '/')
+    length--;
+  while (length > 1 && path[length - 1] == '/')
+    length--;
+  return length;
+}
+
+/** Open the longest existing parent of a state root path. */
+static struct root_ancestor open_root_ancestor(const char *path) {
+  struct root_ancestor result = {-1, 0, ERROR_NONE};
+  char candidate[PATH_MAX];
+  size_t length = strlen(path);
+
+  if (length >= sizeof(candidate))
+    return (struct root_ancestor){-1, 0, ERROR_STATE_WRITE};
+  memcpy(candidate, path, length + 1);
+  while (length > 1 && candidate[length - 1] == '/')
+    candidate[--length] = '\0';
+  length = parent_path_length(candidate, length);
+  while (length > 0) {
+    candidate[length] = '\0';
+    result.descriptor =
+        open(candidate, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (result.descriptor >= 0) {
+      result.path_length = length;
+      return result;
+    }
+    if (errno != ENOENT)
+      return (struct root_ancestor){-1, 0, ERROR_STATE_WRITE};
+    length = parent_path_length(candidate, length);
+  }
+  result.descriptor =
+      open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  if (result.descriptor < 0)
+    result.error = ERROR_STATE_WRITE;
+  return result;
+}
+
+/** Read one safe path component and advance the caller's cursor. */
+static enum error_code next_root_component(const char **cursor,
+                                           char component[NAME_MAX + 1]) {
+  size_t length = 0;
+
+  while (**cursor == '/')
+    (*cursor)++;
+  while ((*cursor)[length] != '\0' && (*cursor)[length] != '/')
+    length++;
+  if (length > NAME_MAX)
+    return ERROR_STATE_WRITE;
+  memcpy(component, *cursor, length);
+  component[length] = '\0';
+  *cursor += length;
+  if (strcmp(component, "..") == 0)
+    return ERROR_STATE_WRITE;
+  return ERROR_NONE;
+}
+
+/** Securely create and open every component of a state root path. */
+static struct dp_fd_result create_root(const char *path) {
+  struct dp_fd_result opened;
+  struct root_ancestor ancestor;
+  const char *cursor;
+  char component[NAME_MAX + 1];
+
+  opened.descriptor =
+      open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  opened.error = ERROR_NONE;
+  if (opened.descriptor >= 0)
+    return opened;
+  if (errno != ENOENT)
+    return (struct dp_fd_result){-1, ERROR_STATE_WRITE};
+  ancestor = open_root_ancestor(path);
+  if (ancestor.error)
+    return (struct dp_fd_result){-1, ancestor.error};
+  opened.descriptor = ancestor.descriptor;
+  cursor = path + ancestor.path_length;
+  while (*cursor != '\0') {
+    struct dp_fd_result next;
+
+    opened.error = next_root_component(&cursor, component);
+    if (opened.error)
+      break;
+    if (component[0] == '\0' || strcmp(component, ".") == 0)
+      continue;
+    next = open_root_component(opened.descriptor, component);
+    if (next.error) {
+      opened.error = next.error;
+      break;
+    }
+    close(opened.descriptor);
+    opened.descriptor = next.descriptor;
+  }
+  if (opened.error) {
+    close(opened.descriptor);
+    opened.descriptor = -1;
+  }
+  return opened;
+}
+
+/** Open the state root, creating a secure directory chain when requested. */
 static struct dp_fd_result open_root(const char *path, bool create) {
   int descriptor;
 
-  if (path == NULL)
+  if (path == NULL || path[0] == '\0')
     return (struct dp_fd_result){-1, ERROR_INVALID_ARGUMENT};
-  if (create && mkdir(path, 0700) == -1 && errno != EEXIST)
-    return (struct dp_fd_result){-1, ERROR_STATE_WRITE};
+  if (create)
+    return create_root(path);
   descriptor = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
   if (descriptor >= 0)
     return (struct dp_fd_result){descriptor, ERROR_NONE};

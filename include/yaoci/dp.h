@@ -185,9 +185,6 @@ enum error_code dp_close_config(FILE *stream);
 struct dp_path_result dp_resolve_root(const char *bundle,
                                       const char *configured_path);
 
-/** Redirect process diagnostics to an append-only file. */
-enum error_code dp_redirect_errors(const char *path);
-
 /** Append all fragments as one logical text record. */
 enum error_code dp_append_text(const char *path,
                                const struct dp_text *fragments,
@@ -256,6 +253,9 @@ enum error_code dp_resume_process(pid_t process, int execution_channel,
 struct dp_wait_result dp_wait(pid_t process, bool include_stopped,
                               unsigned timeout_ms);
 
+/** Wait for a child to report that CREATE setup has completed. */
+enum error_code dp_wait_child_ready(int descriptor, unsigned timeout_ms);
+
 /** Read the kernel identity and zombie state for one process. */
 struct dp_process_info dp_inspect_process(pid_t process);
 
@@ -268,9 +268,6 @@ enum error_code dp_set_user(uid_t uid, gid_t gid, const gid_t *groups,
 
 /** Create a terminal session and connect its slave to standard I/O. */
 enum error_code dp_attach_terminal(int slave);
-
-/** Stop the calling process until its parent resumes it. */
-enum error_code dp_suspend_self(void);
 
 /** Replace the calling process with a configured program. */
 enum error_code dp_execute(char **arguments, char **environment);

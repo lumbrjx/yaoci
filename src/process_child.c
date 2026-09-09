@@ -18,6 +18,26 @@ static enum error_code apply_process_settings(
   return apply_user(settings.user);
 }
 
+/** Report completed setup and wait until CREATE releases the START gate. */
+static enum error_code wait_for_start(struct creation_files files) {
+  enum error_code ready = ERROR_NONE;
+  char unexpected;
+  struct dp_fd_io transferred;
+  enum error_code error = dp_close(files.start_gate[1]);
+
+  if (error)
+    return error;
+  transferred = dp_write(files.errors[1], &ready, sizeof(ready));
+  if (transferred.error || transferred.size != sizeof(ready))
+    return ERROR_PROCESS_CREATE;
+  transferred = dp_read(files.start_gate[0], &unexpected, 1);
+  if (dp_close(files.start_gate[0]) && !transferred.error)
+    return ERROR_PROCESS_START;
+  if (transferred.error || transferred.size != 0)
+    return ERROR_PROCESS_START;
+  return ERROR_NONE;
+}
+
 void run_process_child(struct process_settings settings,
                        struct creation_files files) {
   enum error_code error;
@@ -32,7 +52,7 @@ void run_process_child(struct process_settings settings,
     error = apply_process_settings(files.rootfs, settings);
   if (error)
     dp_abort_child(files.errors[1], error);
-  error = dp_suspend_self();
+  error = wait_for_start(files);
   if (!error)
     error = dp_execute(settings.arguments, settings.environment);
   dp_abort_child(files.errors[1], error);

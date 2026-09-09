@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include "logging.h"
+#include "output.h"
 #include "parse.h"
 #include "yaoci/dp.h"
 #include "state.h"
@@ -187,13 +188,69 @@ static void test_data_plane_appends_complete_text(void)
     assert(unlink(path) == 0);
 }
 
+static void test_runtime_text_log(void)
+{
+    char path[] = "/tmp/yaoci-runtime-text.XXXXXX";
+    char content[128] = {0};
+    int descriptor = mkstemp(path);
+
+    assert(descriptor >= 0);
+    assert(close(descriptor) == 0);
+    assert(configure_runtime_log(path, "text") == ERROR_NONE);
+    assert(print_command_error("create", ERROR_NAMESPACE_CREATE) ==
+           ERROR_NONE);
+    descriptor = open(path, O_RDONLY);
+    assert(descriptor >= 0);
+    assert(read(descriptor, content, sizeof(content) - 1) > 0);
+    assert(strcmp(content,
+                  "yaoci: create: cannot create requested namespace\n") == 0);
+    assert(close(descriptor) == 0);
+    assert(configure_runtime_log(NULL, NULL) == ERROR_NONE);
+    assert(unlink(path) == 0);
+}
+
+static void test_runtime_json_log(void)
+{
+    char path[] = "/tmp/yaoci-runtime-json.XXXXXX";
+    char content[256] = {0};
+    json_object *entry;
+    json_object *field;
+    int descriptor = mkstemp(path);
+
+    assert(descriptor >= 0);
+    assert(close(descriptor) == 0);
+    assert(configure_runtime_log(path, "json") == ERROR_NONE);
+    assert(print_error("quoted \"detail\"\nnext") == ERROR_NONE);
+    descriptor = open(path, O_RDONLY);
+    assert(descriptor >= 0);
+    assert(read(descriptor, content, sizeof(content) - 1) > 0);
+    assert(close(descriptor) == 0);
+    entry = json_tokener_parse(content);
+    assert(entry != NULL);
+    assert(json_object_object_get_ex(entry, "level", &field));
+    assert(strcmp(json_object_get_string(field), "error") == 0);
+    assert(json_object_object_get_ex(entry, "msg", &field));
+    assert(strcmp(json_object_get_string(field),
+                  "yaoci: quoted \"detail\"\nnext") == 0);
+    json_object_put(entry);
+    assert(configure_runtime_log(NULL, NULL) == ERROR_NONE);
+    assert(unlink(path) == 0);
+}
+
+static void test_runtime_log_rejects_unknown_format(void)
+{
+    assert(configure_runtime_log(NULL, "yaml") == ERROR_LOG_FORMAT);
+}
+
 static void test_pid_file_transaction(void)
 {
     char temporary_root[] = "/tmp/yaoci-pid-file.XXXXXX";
     char pid_path[PATH_MAX];
     char contents[32] = {0};
+    char expected[32];
     struct dp_pid_file publication;
     int descriptor;
+    int expected_length;
     int length;
 
     assert(mkdtemp(temporary_root) != NULL);
@@ -208,7 +265,11 @@ static void test_pid_file_transaction(void)
     length = (int)read(descriptor, contents, sizeof(contents) - 1);
     assert(length > 0);
     assert(close(descriptor) == 0);
-    assert(strtol(contents, NULL, 10) == (long)getpid());
+    expected_length =
+        snprintf(expected, sizeof(expected), "%ld", (long)getpid());
+    assert(expected_length > 0);
+    assert(length == expected_length);
+    assert(memcmp(contents, expected, (size_t)length) == 0);
     assert(dp_discard_pid_file(&publication) == ERROR_NONE);
     assert(unlink(pid_path) == 0);
 
@@ -298,6 +359,61 @@ static void test_container_state_round_trip(void)
 }
 
 /** Build state whose process identity remains alive during a state test. */
+static struct container_state current_process_state(const char *id);
+
+static void test_state_creates_nested_root(void)
+{
+    char temporary_root[] = "/tmp/yaoci-state-root.XXXXXX";
+    char first[PATH_MAX];
+    char root[PATH_MAX];
+    struct container_state state = current_process_state("nested");
+    struct state_session session;
+
+    assert(mkdtemp(temporary_root) != NULL);
+    assert(snprintf(first, sizeof(first), "%s/runtime-runc",
+                    temporary_root) > 0);
+    assert(snprintf(root, sizeof(root), "%s/runtime-runc/moby",
+                    temporary_root) > 0);
+    assert(add_state(root, &state) == ERROR_NONE);
+    session = open_state(root, state.id);
+    assert(session.error == ERROR_NONE);
+    assert(delete_state(&session) == ERROR_NONE);
+    close_state(&session);
+    assert(rmdir(root) == 0);
+    assert(rmdir(first) == 0);
+    assert(rmdir(temporary_root) == 0);
+}
+
+static void test_state_accepts_existing_root_symlink(void)
+{
+    char temporary_root[] = "/tmp/yaoci-state-link-root.XXXXXX";
+    char actual[PATH_MAX];
+    char linked[PATH_MAX];
+    char runtime[PATH_MAX];
+    char root[PATH_MAX];
+    struct container_state state = current_process_state("linked");
+    struct state_session session;
+
+    assert(mkdtemp(temporary_root) != NULL);
+    assert(snprintf(actual, sizeof(actual), "%s/actual", temporary_root) > 0);
+    assert(snprintf(linked, sizeof(linked), "%s/current", temporary_root) > 0);
+    assert(snprintf(runtime, sizeof(runtime), "%s/runtime-runc", actual) > 0);
+    assert(snprintf(root, sizeof(root), "%s/current/runtime-runc/moby",
+                    temporary_root) > 0);
+    assert(mkdir(actual, 0700) == 0);
+    assert(symlink("actual", linked) == 0);
+    assert(add_state(root, &state) == ERROR_NONE);
+    session = open_state(root, state.id);
+    assert(session.error == ERROR_NONE);
+    assert(delete_state(&session) == ERROR_NONE);
+    close_state(&session);
+    assert(rmdir(root) == 0);
+    assert(rmdir(runtime) == 0);
+    assert(unlink(linked) == 0);
+    assert(rmdir(actual) == 0);
+    assert(rmdir(temporary_root) == 0);
+}
+
 static struct container_state current_process_state(const char *id)
 {
     struct dp_process_info observed = dp_inspect_process(getpid());
@@ -398,9 +514,14 @@ void test_basic_suite(void)
     test_incomplete_config_is_rejected();
     test_config_symlink_is_rejected();
     test_data_plane_appends_complete_text();
+    test_runtime_text_log();
+    test_runtime_json_log();
+    test_runtime_log_rejects_unknown_format();
     test_pid_file_transaction();
     test_pid_file_rejects_existing_target();
     test_container_state_round_trip();
+    test_state_creates_nested_root();
+    test_state_accepts_existing_root_symlink();
     test_state_rejects_symlink_paths();
     test_state_session_holds_container_lock();
 }

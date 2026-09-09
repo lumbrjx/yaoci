@@ -17,6 +17,7 @@ DOCKER_RUNTIME_PATH := $(abspath $(BIN))
 DOCKER_CONFIG_BACKUP := $(BUILD_DIR)/docker-daemon.json.before-yaoci
 DOCKER_CONFIG_ABSENT := $(BUILD_DIR)/docker-daemon.json.was-absent
 DOCKER_CAPTURE_LOG := $(abspath $(BUILD_DIR)/docker-oci-input.log)
+DOCKER_STATE_ROOT ?= /var/run/docker/runtime-runc/moby
 
 CC           ?= cc
 PKG_CONFIG   ?= pkg-config
@@ -148,6 +149,7 @@ docker-test: docker-runtime-setup
 	test_timeout='$(DOCKER_TEST_TIMEOUT)'; \
 	cleanup_timeout='$(DOCKER_CLEANUP_TIMEOUT)'; \
 	output=$$(mktemp); \
+	state_output=$$(mktemp); \
 	owns_container=0; \
 	cleanup() { \
 	  result=$$?; \
@@ -161,7 +163,7 @@ docker-test: docker-runtime-setup
 	      result=1; \
 	    fi; \
 	  fi; \
-	  rm -f "$$output"; \
+	  rm -f "$$output" "$$state_output"; \
 	  if test -e "$$absent"; then \
 	    sudo rm -f "$$config" && rm -f "$$absent" || result=1; \
 	  elif test -e "$$backup"; then \
@@ -199,6 +201,21 @@ docker-test: docker-runtime-setup
 	  echo 'yaoci: Docker did not observe a running container' >&2; \
 	  exit 1; \
 	fi; \
+	runtime_id=$$($(TIMEOUT) "$$test_timeout" $(DOCKER) inspect \
+	  --format '{{.Id}}' "$$name"); \
+	if ! sudo '$(DOCKER_RUNTIME_PATH)' --yaoci-debug-log "$$capture" \
+	  --root '$(DOCKER_STATE_ROOT)' state "$$runtime_id" \
+	  >"$$state_output"; then \
+	  echo 'yaoci: explicit state command failed' >&2; \
+	  exit 1; \
+	fi; \
+	if ! jq -e --arg id "$$runtime_id" \
+	  '.id == $$id and .status == "running" and .pid > 0' \
+	  "$$state_output" >/dev/null; then \
+	  echo 'yaoci: state command returned invalid container state' >&2; \
+	  cat "$$state_output" >&2; \
+	  exit 1; \
+	fi; \
 	attempt=0; \
 	while ! $(TIMEOUT) "$$test_timeout" $(DOCKER) logs "$$name" \
 	      >"$$output" 2>/dev/null || \
@@ -226,13 +243,18 @@ docker-test: docker-runtime-setup
 	  echo 'yaoci: Docker still reports the removed test container' >&2; \
 	  exit 1; \
 	fi; \
-	for command in create start state kill delete; do \
+	for command in create start kill delete; do \
 	  if ! sudo grep -Eq "argv\\[[0-9]+\\]: $$command$$" "$$capture"; then \
 	    echo "yaoci: Docker never invoked $$command" >&2; \
 	    sudo cat "$$capture" || true; \
 	    exit 1; \
 	  fi; \
 	done; \
+	if ! sudo grep -Eq 'argv\[[0-9]+\]: state$$' "$$capture"; then \
+	  echo 'yaoci: integration test never exercised state' >&2; \
+	  sudo cat "$$capture" || true; \
+	  exit 1; \
+	fi; \
 	echo '--- Docker input captured by yaoci ---'; \
 	sudo cat "$$capture"; \
 	echo 'yaoci: Docker integration test passed'

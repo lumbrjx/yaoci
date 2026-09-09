@@ -111,7 +111,7 @@ static enum error_code discard_prepared_file(struct dp_pid_file *file) {
 /** Write and synchronize the PID contents before publication. */
 static enum error_code write_pid(int descriptor, pid_t process) {
   char text[PID_TEXT_MAX];
-  int length = snprintf(text, sizeof(text), "%ld\n", (long)process);
+  int length = snprintf(text, sizeof(text), "%ld", (long)process);
   struct dp_fd_io written;
 
   if (length < 0 || (size_t)length >= sizeof(text))

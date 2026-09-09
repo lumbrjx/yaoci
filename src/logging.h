@@ -4,8 +4,11 @@
 #include "yaoci/errors.h"
 #include "yaoci/oci_config.h"
 
-/** Configure process logging from already-parsed global options. */
-enum error_code configure_runtime_log(const char *path);
+/** Configure the destination and format used for runtime diagnostics. */
+enum error_code configure_runtime_log(const char *path, const char *format);
+
+/** Deliver one diagnostic using the configured runtime log format. */
+enum error_code log_runtime_error(const char *command, const char *message);
 
 /** Capture argv and retain the debug log path for later records. */
 enum error_code configure_debug_capture(const char *path, int argc,

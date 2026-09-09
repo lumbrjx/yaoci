@@ -3,6 +3,7 @@
 #endif
 
 #include <errno.h>
+#include <poll.h>
 #include <sched.h>
 #include <signal.h>
 #include <sys/wait.h>
@@ -138,4 +139,28 @@ struct dp_wait_result dp_wait(pid_t process, bool include_stopped,
   } while (now < deadline);
   return (struct dp_wait_result){DP_WAIT_TIMEOUT, false,
                                  ERROR_PROCESS_TIMEOUT};
+}
+
+enum error_code dp_wait_child_ready(int descriptor, unsigned timeout_ms) {
+  struct pollfd event = {.fd = descriptor, .events = POLLIN | POLLHUP};
+  enum error_code reported;
+  struct dp_fd_io received;
+  int result = -1;
+  int attempt;
+
+  if (descriptor < 0)
+    return ERROR_INVALID_ARGUMENT;
+  for (attempt = 0; attempt < 3; attempt++) {
+    result = poll(&event, 1, (int)timeout_ms);
+    if (result >= 0 || errno != EINTR)
+      break;
+  }
+  if (result == 0)
+    return ERROR_PROCESS_TIMEOUT;
+  if (result < 0 || (event.revents & (POLLERR | POLLNVAL)) != 0)
+    return ERROR_PROCESS_CREATE;
+  received = dp_read(descriptor, &reported, sizeof(reported));
+  if (received.error || received.size != sizeof(reported))
+    return ERROR_PROCESS_CREATE;
+  return reported;
 }
