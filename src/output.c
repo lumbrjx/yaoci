@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <json-c/json.h>
 #include <string.h>
 
@@ -56,6 +57,29 @@ enum error_code print_command_error(const char *command,
   if (command == NULL)
     return ERROR_INVALID_ARGUMENT;
   return log_runtime_error(command, error_message(error));
+}
+
+enum error_code print_command_error_detail(const char *command,
+                                           enum error_code error,
+                                           struct error_detail detail) {
+  char message[768];
+  const char *system_message;
+  int length;
+
+  if (detail.operation[0] == '\0')
+    return print_command_error(command, error);
+  system_message = detail.system_errno == 0 ? NULL
+                                             : strerror(detail.system_errno);
+  if (system_message != NULL)
+    length = snprintf(message, sizeof(message), "%s: %s %s: %s",
+                      error_message(error), detail.operation, detail.subject,
+                      system_message);
+  else
+    length = snprintf(message, sizeof(message), "%s: %s %s",
+                      error_message(error), detail.operation, detail.subject);
+  if (length < 0 || (size_t)length >= sizeof(message))
+    return ERROR_OUTPUT;
+  return log_runtime_error(command, message);
 }
 
 /** Convert a lifecycle status to its OCI spelling. */

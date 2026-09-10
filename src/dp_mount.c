@@ -4,11 +4,13 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/magic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 #include <unistd.h>
 
 #include "yaoci/dp.h"
@@ -24,6 +26,19 @@ struct parsed_mount_options {
   bool bind;
   enum error_code error;
 };
+
+/** Build a successful mount result. */
+static struct dp_mount_result mount_success(void) {
+  return (struct dp_mount_result){0};
+}
+
+/** Preserve the context of one failed mount operation. */
+static struct dp_mount_result mount_failure(enum error_code error,
+                                            const char *operation,
+                                            const char *destination,
+                                            int system_errno) {
+  return (struct dp_mount_result){error, system_errno, operation, destination};
+}
 
 /** Return whether two option strings are equal. */
 static bool option_is(const char *option, const char *expected) {
@@ -265,6 +280,7 @@ static enum error_code bind_source_is_directory(const char *source,
                                                 bool *directory) {
   struct stat metadata;
 
+  errno = 0;
   if (source == NULL || source[0] == '\0' || stat(source, &metadata) == -1)
     return ERROR_MOUNT_CONFIG;
   *directory = S_ISDIR(metadata.st_mode);
@@ -273,15 +289,27 @@ static enum error_code bind_source_is_directory(const char *source,
   return ERROR_NONE;
 }
 
-/** Mount cgroup v1 or fall back to cgroup v2 on a unified host. */
+/** Select the cgroup filesystem already used by the host hierarchy. */
+static const char *mount_filesystem(const struct mount_settings *settings) {
+  struct statfs filesystem;
+
+  if (strcmp(settings->filesystem, "cgroup") != 0)
+    return settings->filesystem;
+  if (statfs("/sys/fs/cgroup", &filesystem) == 0 &&
+      (unsigned long)filesystem.f_type == CGROUP2_SUPER_MAGIC)
+    return "cgroup2";
+  return "cgroup";
+}
+
+/** Mount the selected filesystem, tolerating an unavailable v1 hierarchy. */
 static int perform_mount(const struct mount_settings *settings,
                          const char *target, unsigned long flags,
                          const void *data) {
-  int result = mount(settings->source, target, settings->filesystem, flags,
-                     data);
+  const char *filesystem = mount_filesystem(settings);
+  int result = mount(settings->source, target, filesystem, flags, data);
 
   if (result == -1 && errno == ENODEV &&
-      strcmp(settings->filesystem, "cgroup") == 0)
+      strcmp(filesystem, "cgroup") == 0)
     result = mount(settings->source, target, "cgroup2", flags, data);
   return result;
 }
@@ -302,21 +330,27 @@ static enum error_code remount_bind(const char *target,
              : ERROR_MOUNT_APPLY;
 }
 
-/** Apply one prepared mount and its propagation policy. */
-static enum error_code apply_mount(const struct mount_settings *settings,
-                                   struct parsed_mount_options parsed,
-                                   const char *target) {
+/** Apply one prepared mount and identify its exact failed stage. */
+static struct dp_mount_result apply_mount(
+    const struct mount_settings *settings, struct parsed_mount_options parsed,
+    const char *target) {
   const void *data = parsed.data_length == 0 ? NULL : parsed.data;
-  enum error_code error = ERROR_NONE;
+  enum error_code error;
 
   if (perform_mount(settings, target, parsed.flags, data) == -1)
-    return ERROR_MOUNT_APPLY;
-  if (parsed.bind)
+    return mount_failure(ERROR_MOUNT_APPLY, "mount", settings->destination,
+                         errno);
+  if (parsed.bind) {
     error = remount_bind(target, parsed);
-  if (!error && parsed.propagation != 0 &&
+    if (error)
+      return mount_failure(error, "remount bind", settings->destination,
+                           errno);
+  }
+  if (parsed.propagation != 0 &&
       mount(NULL, target, NULL, parsed.propagation, NULL) == -1)
-    error = ERROR_MOUNT_APPLY;
-  return error;
+    return mount_failure(ERROR_MOUNT_APPLY, "set propagation",
+                         settings->destination, errno);
+  return mount_success();
 }
 
 /** Best-effort unmount completed entries in reverse dependency order. */
@@ -331,46 +365,61 @@ static void rollback_mounts(int root, const struct mount_settings *mounts,
   }
 }
 
-enum error_code dp_apply_mounts(int root, const struct mount_settings *mounts,
-                                size_t count) {
-  enum error_code error = ERROR_NONE;
+struct dp_mount_result dp_apply_mounts(int root,
+                                       const struct mount_settings *mounts,
+                                       size_t count) {
+  struct dp_mount_result result = mount_success();
   size_t completed = 0;
   size_t index;
 
   if (root < 0 || (count != 0 && mounts == NULL) ||
       count > PROCESS_MOUNT_MAX)
-    return ERROR_INVALID_ARGUMENT;
+    return mount_failure(ERROR_INVALID_ARGUMENT, "validate mounts", NULL, 0);
   if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) == -1)
-    return ERROR_MOUNT_APPLY;
+    return mount_failure(ERROR_MOUNT_APPLY, "isolate propagation", "/",
+                         errno);
   for (index = 0; index < count; index++) {
     struct parsed_mount_options parsed = parse_mount_options(&mounts[index]);
     struct dp_fd_result target;
+    enum error_code error = parsed.error;
     bool directory = true;
     char path[PATH_MAX];
 
-    error = parsed.error;
     if (!error && parsed.bind)
       error = bind_source_is_directory(mounts[index].source, &directory);
-    if (!error)
-      target = open_mount_destination(root, mounts[index].destination,
-                                      directory);
-    else
-      target = (struct dp_fd_result){-1, error};
-    if (target.error)
-      error = target.error;
-    if (target.descriptor >= 0 && close(target.descriptor) == -1 && !error)
-      error = ERROR_MOUNT_DESTINATION;
-    if (!error)
-      error = mount_target_path(root, mounts[index].destination, path);
-    if (!error)
-      error = apply_mount(&mounts[index], parsed, path);
-    if (error)
+    if (error) {
+      result = mount_failure(error,
+                             parsed.bind ? "inspect bind source"
+                                         : "parse mount options",
+                             mounts[index].destination,
+                             parsed.bind ? errno : 0);
+      break;
+    }
+    target = open_mount_destination(root, mounts[index].destination,
+                                    directory);
+    if (target.error) {
+      result = mount_failure(target.error, "prepare mount destination",
+                             mounts[index].destination, errno);
+      break;
+    }
+    if (close(target.descriptor) == -1) {
+      result = mount_failure(ERROR_MOUNT_DESTINATION,
+                             "close mount destination",
+                             mounts[index].destination, errno);
+      break;
+    }
+    error = mount_target_path(root, mounts[index].destination, path);
+    if (error) {
+      result = mount_failure(error, "format mount destination",
+                             mounts[index].destination, 0);
+      break;
+    }
+    result = apply_mount(&mounts[index], parsed, path);
+    if (result.error)
       break;
     completed++;
   }
-  if (error) {
+  if (result.error)
     rollback_mounts(root, mounts, completed);
-    return error;
-  }
-  return ERROR_NONE;
+  return result;
 }

@@ -65,6 +65,7 @@ struct process_result {
   int terminal_master;
   int execution_channel;
   enum error_code error;
+  struct error_detail detail;
 };
 
 /** Process inspection outcome returned as one value. */

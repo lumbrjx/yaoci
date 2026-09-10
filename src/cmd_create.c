@@ -104,7 +104,7 @@ int cmd_create(const struct global_options *global,
   bool state_saved = false;
 
   if (created.error)
-    return fail_command("create", created.error);
+    return fail_command_detail("create", created.error, created.detail);
   error = deliver_terminal(&created.terminal_master,
                            options->console_socket);
   if (error)

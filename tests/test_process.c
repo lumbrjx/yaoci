@@ -474,6 +474,38 @@ static void test_process_applies_filesystem_mounts(void)
     assert(rmdir(temporary_root) == 0);
 }
 
+static void test_process_reports_mount_failure_context(void)
+{
+    char temporary_root[] = "/tmp/yaoci-mount-error.XXXXXX";
+    char destination[PATH_MAX];
+    char *arguments[] = {"/not-started", NULL};
+    struct process_settings settings = {
+        .arguments = arguments,
+        .directory = "/",
+        .mounts = {{.source = "none",
+                    .destination = "/broken",
+                    .filesystem = "yaoci-missing-filesystem"}},
+        .mount_count = 1,
+        .namespaces = DP_NAMESPACE_MOUNT};
+    struct process_request request;
+    struct process_result created;
+
+    if (geteuid() != 0)
+        return;
+    assert(mkdtemp(temporary_root) != NULL);
+    request = (struct process_request){.settings = settings,
+                                       .rootfs = temporary_root};
+    created = create_process(request);
+    assert(created.error == ERROR_MOUNT_APPLY);
+    assert(strcmp(created.detail.operation, "mount") == 0);
+    assert(strcmp(created.detail.subject, "/broken") == 0);
+    assert(created.detail.system_errno == ENODEV);
+    assert(snprintf(destination, sizeof(destination), "%s/broken",
+                    temporary_root) > 0);
+    assert(rmdir(destination) == 0);
+    assert(rmdir(temporary_root) == 0);
+}
+
 void test_process_suite(void)
 {
     test_process_operations_complete_the_lifecycle();
@@ -487,4 +519,5 @@ void test_process_suite(void)
     test_process_reports_execution_failure();
     test_pid_namespace_process_reaches_created_state();
     test_process_applies_filesystem_mounts();
+    test_process_reports_mount_failure_context();
 }

@@ -60,9 +60,12 @@ struct process_result confirm_process(struct child_handoff handoff) {
   struct process_result result = {
       .terminal_master = handoff.terminal_master,
       .execution_channel = handoff.execution_channel};
+  struct dp_child_report reported;
   struct process_observation observed;
 
-  result.error = dp_wait_child_ready(handoff.error_channel, 5000U);
+  reported = dp_wait_child_ready(handoff.error_channel, 5000U);
+  result.error = reported.error;
+  result.detail = reported.detail;
   dp_close(handoff.error_channel);
   if (!result.error)
     result.error = dp_signal(handoff.child, SIGSTOP);

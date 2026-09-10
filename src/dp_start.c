@@ -32,7 +32,7 @@ static struct dp_fd_result open_execution_channel(pid_t process,
 static enum error_code wait_for_execution(int descriptor,
                                           unsigned timeout_ms) {
   struct pollfd event = {.fd = descriptor, .events = POLLIN | POLLHUP};
-  enum error_code reported;
+  struct dp_child_report reported;
   struct dp_fd_io received;
   int result;
   int attempt;
@@ -51,8 +51,8 @@ static enum error_code wait_for_execution(int descriptor,
     return ERROR_PROCESS_START;
   if (received.size == 0)
     return ERROR_NONE;
-  return received.size == sizeof(reported) && reported != ERROR_NONE
-             ? reported
+  return received.size == sizeof(reported) && reported.error != ERROR_NONE
+             ? reported.error
              : ERROR_PROCESS_START;
 }
 

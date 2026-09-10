@@ -148,7 +148,8 @@ enum error_code dp_execute(char **arguments, char **environment,
   return ERROR_PROCESS_START;
 }
 
-_Noreturn void dp_abort_child(int error_descriptor, enum error_code error) {
-  dp_write(error_descriptor, &error, sizeof(error));
+_Noreturn void dp_abort_child(int error_descriptor,
+                              struct dp_child_report report) {
+  dp_write(error_descriptor, &report, sizeof(report));
   _exit(EXIT_FAILURE);
 }

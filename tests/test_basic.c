@@ -252,6 +252,32 @@ static void test_runtime_text_log(void)
     assert(unlink(path) == 0);
 }
 
+static void test_runtime_detailed_error(void)
+{
+    char path[] = "/tmp/yaoci-runtime-detail.XXXXXX";
+    char content[512] = {0};
+    struct error_detail detail = {
+        .system_errno = ENOENT,
+        .operation = "mount",
+        .subject = "/proc"};
+    int descriptor = mkstemp(path);
+
+    assert(descriptor >= 0);
+    assert(close(descriptor) == 0);
+    assert(configure_runtime_log(path, "text") == ERROR_NONE);
+    assert(print_command_error_detail("create", ERROR_MOUNT_APPLY, detail) ==
+           ERROR_NONE);
+    descriptor = open(path, O_RDONLY);
+    assert(descriptor >= 0);
+    assert(read(descriptor, content, sizeof(content) - 1) > 0);
+    assert(strstr(content, "cannot apply configured mount") != NULL);
+    assert(strstr(content, "mount /proc") != NULL);
+    assert(strstr(content, strerror(ENOENT)) != NULL);
+    assert(close(descriptor) == 0);
+    assert(configure_runtime_log(NULL, NULL) == ERROR_NONE);
+    assert(unlink(path) == 0);
+}
+
 static void test_runtime_json_log(void)
 {
     char path[] = "/tmp/yaoci-runtime-json.XXXXXX";
@@ -559,6 +585,7 @@ void test_basic_suite(void)
     test_config_symlink_is_rejected();
     test_data_plane_appends_complete_text();
     test_runtime_text_log();
+    test_runtime_detailed_error();
     test_runtime_json_log();
     test_runtime_log_rejects_unknown_format();
     test_pid_file_transaction();

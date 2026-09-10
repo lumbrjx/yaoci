@@ -1,5 +1,26 @@
+#include <stdio.h>
+
 #include "process_child.h"
 #include "yaoci/dp.h"
+
+/** Convert a mount result into the fixed child-report representation. */
+static struct dp_child_report mount_report(struct dp_mount_result mounted) {
+  struct dp_child_report report = {.error = mounted.error};
+
+  report.detail.system_errno = mounted.system_errno;
+  if (mounted.operation != NULL)
+    snprintf(report.detail.operation, sizeof(report.detail.operation), "%s",
+             mounted.operation);
+  if (mounted.destination != NULL)
+    snprintf(report.detail.subject, sizeof(report.detail.subject), "%s",
+             mounted.destination);
+  return report;
+}
+
+/** Report one error code without additional system context. */
+static struct dp_child_report child_error(enum error_code error) {
+  return (struct dp_child_report){.error = error};
+}
 
 /** Apply configured supplementary groups, GID, and UID. */
 static enum error_code apply_user(struct user_settings user) {
@@ -20,7 +41,7 @@ static enum error_code apply_process_settings(
 
 /** Report completed setup and wait until CREATE releases the START gate. */
 static enum error_code wait_for_start(struct creation_files files) {
-  enum error_code ready = ERROR_NONE;
+  struct dp_child_report ready = {0};
   char unexpected;
   struct dp_fd_io transferred;
   enum error_code error = dp_close(files.start_gate[1]);
@@ -46,28 +67,31 @@ void run_process_child(struct process_request request,
   dp_close(files.terminal_master);
   error = dp_enter_namespaces(settings.namespaces);
   if (error)
-    dp_abort_child(files.errors[1], error);
+    dp_abort_child(files.errors[1], child_error(error));
   if (settings.namespaces & DP_NAMESPACE_MOUNT) {
     struct dp_fd_result reopened =
         dp_reopen_root(files.rootfs, request.rootfs);
+    struct dp_mount_result mounted;
 
     if (reopened.error)
-      dp_abort_child(files.errors[1], reopened.error);
+      dp_abort_child(files.errors[1], child_error(reopened.error));
     files.rootfs = reopened.descriptor;
-    error = dp_apply_mounts(files.rootfs, settings.mounts,
-                            settings.mount_count);
+    mounted = dp_apply_mounts(files.rootfs, settings.mounts,
+                              settings.mount_count);
+    if (mounted.error)
+      dp_abort_child(files.errors[1], mount_report(mounted));
   }
   if (error)
-    dp_abort_child(files.errors[1], error);
+    dp_abort_child(files.errors[1], child_error(error));
   if (settings.terminal)
     error = dp_attach_terminal(files.terminal_slave);
   if (!error)
     error = apply_process_settings(files.rootfs, settings);
   if (error)
-    dp_abort_child(files.errors[1], error);
+    dp_abort_child(files.errors[1], child_error(error));
   error = wait_for_start(files);
   if (!error)
     error = dp_execute(settings.arguments, settings.environment,
                        request.preserve_fds);
-  dp_abort_child(files.errors[1], error);
+  dp_abort_child(files.errors[1], child_error(error));
 }

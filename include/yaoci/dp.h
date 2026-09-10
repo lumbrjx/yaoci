@@ -51,6 +51,12 @@ struct dp_fd_io {
   enum error_code error;
 };
 
+/** Error or readiness record transferred from a process child. */
+struct dp_child_report {
+  enum error_code error;
+  struct error_detail detail;
+};
+
 /** Parser-ready stream opened from a validated bundle configuration. */
 struct dp_stream_result {
   FILE *stream;
@@ -162,6 +168,14 @@ struct dp_process_info {
   enum error_code error;
 };
 
+/** Result of applying an ordered mount configuration. */
+struct dp_mount_result {
+  enum error_code error;
+  int system_errno;
+  const char *operation;
+  const char *destination;
+};
+
 /** Namespace policy bits independent from Linux clone flag values. */
 enum dp_namespace {
   DP_NAMESPACE_MOUNT = 1u << 0,
@@ -261,8 +275,9 @@ enum error_code dp_resume_process(pid_t process, int execution_channel,
 struct dp_wait_result dp_wait(pid_t process, bool include_stopped,
                               unsigned timeout_ms);
 
-/** Wait for a child to report that CREATE setup has completed. */
-enum error_code dp_wait_child_ready(int descriptor, unsigned timeout_ms);
+/** Wait for a child to report CREATE readiness or a detailed failure. */
+struct dp_child_report dp_wait_child_ready(int descriptor,
+                                           unsigned timeout_ms);
 
 /** Read the kernel identity and zombie state for one process. */
 struct dp_process_info dp_inspect_process(pid_t process);
@@ -282,14 +297,16 @@ enum error_code dp_execute(char **arguments, char **environment,
                            unsigned preserve_fds);
 
 /** Report a child setup error and terminate without inherited cleanup. */
-_Noreturn void dp_abort_child(int error_descriptor, enum error_code error);
+_Noreturn void dp_abort_child(int error_descriptor,
+                              struct dp_child_report report);
 
 /** Enter non-PID namespaces requested by a process. */
 enum error_code dp_enter_namespaces(unsigned namespaces);
 
-/** Apply ordered filesystem mounts below an opened root directory. */
-enum error_code dp_apply_mounts(int root, const struct mount_settings *mounts,
-                                size_t count);
+/** Apply ordered mounts and identify the exact failed operation. */
+struct dp_mount_result dp_apply_mounts(int root,
+                                       const struct mount_settings *mounts,
+                                       size_t count);
 
 /** Return clone flags required while creating a namespaced child. */
 int dp_namespace_clone_flags(unsigned namespaces);

@@ -17,6 +17,11 @@ enum error_code print_error(const char *message);
 enum error_code print_command_error(const char *command,
                                     enum error_code error);
 
+/** Write a command error with its platform operation and subject. */
+enum error_code print_command_error_detail(const char *command,
+                                           enum error_code error,
+                                           struct error_detail detail);
+
 /** Write the public OCI state command response. */
 enum error_code print_state(const struct container_state *state);
 

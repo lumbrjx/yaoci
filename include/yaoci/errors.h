@@ -1,6 +1,9 @@
 #ifndef YAOCI_ERRORS_H
 #define YAOCI_ERRORS_H
 
+#define ERROR_OPERATION_MAX 31
+#define ERROR_SUBJECT_MAX 255
+
 enum error_code {
   ERROR_NONE,
   ERROR_INVALID_ARGUMENT,
@@ -71,6 +74,13 @@ enum error_code {
   ERROR_STATE_REMOVE,
   ERROR_CONTAINER_NOT_CREATED,
   ERROR_CONTAINER_RUNNING,
+};
+
+/** Optional system detail attached to a stable runtime error code. */
+struct error_detail {
+  int system_errno;
+  char operation[ERROR_OPERATION_MAX + 1];
+  char subject[ERROR_SUBJECT_MAX + 1];
 };
 
 /** Return a static, human-readable description for code. */
