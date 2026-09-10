@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <linux/close_range.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
@@ -62,6 +63,33 @@ enum error_code dp_prepare_standard_io(void) {
   return ERROR_NONE;
 }
 
+enum error_code dp_validate_inherited_fds(unsigned count) {
+  unsigned index;
+
+  for (index = 0; index < count; index++) {
+    if (fcntl(STDERR_FILENO + 1 + (int)index, F_GETFD) == -1)
+      return ERROR_PROCESS_FDS;
+  }
+  return ERROR_NONE;
+}
+
+/** Close unrequested descriptors on exec and retain the requested range. */
+static enum error_code prepare_execution_fds(unsigned preserve_fds) {
+  unsigned index;
+
+  if (close_range(STDERR_FILENO + 1, ~0U, CLOSE_RANGE_CLOEXEC) == -1)
+    return ERROR_PROCESS_FDS;
+  for (index = 0; index < preserve_fds; index++) {
+    int descriptor = STDERR_FILENO + 1 + (int)index;
+    int flags = fcntl(descriptor, F_GETFD);
+
+    if (flags == -1 ||
+        fcntl(descriptor, F_SETFD, flags & ~FD_CLOEXEC) == -1)
+      return ERROR_PROCESS_FDS;
+  }
+  return ERROR_NONE;
+}
+
 enum error_code dp_enter_root(int root, const char *directory) {
   enum error_code error = ERROR_NONE;
 
@@ -105,11 +133,16 @@ enum error_code dp_attach_terminal(int slave) {
   return error;
 }
 
-enum error_code dp_execute(char **arguments, char **environment) {
+enum error_code dp_execute(char **arguments, char **environment,
+                           unsigned preserve_fds) {
   char *empty_environment[] = {NULL};
+  enum error_code error;
 
   if (arguments == NULL || arguments[0] == NULL)
     return ERROR_INVALID_ARGUMENT;
+  error = prepare_execution_fds(preserve_fds);
+  if (error)
+    return error;
   environ = environment == NULL ? empty_environment : environment;
   execvp(arguments[0], arguments);
   return ERROR_PROCESS_START;

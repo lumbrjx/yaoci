@@ -45,6 +45,10 @@ static void test_command_parsing(void)
         "/run/containerd/log.json", "--log-format", "json", "create",
         "--bundle", "bundle", "--pid-file", "/run/containerd/pid", "id"};
     char *empty_pid_argv[] = {"yaoci", "create", "--pid-file", "", "id"};
+    char *preserve_argv[] = {
+        "yaoci", "create", "--preserve-fds", "2", "id"};
+    char *invalid_preserve_argv[] = {
+        "yaoci", "create", "--preserve-fds", "-1", "id"};
 
     assert(parse_command_line(5, create_argv, &request, &error) == 0);
     assert(request.command == COMMAND_CREATE);
@@ -52,6 +56,15 @@ static void test_command_parsing(void)
     assert(strcmp(request.options.create.bundle, "bundle") == 0);
     assert(request.options.create.pid_file == NULL);
     assert(strcmp(request.options.create.container_id, "id") == 0);
+    assert(request.options.create.preserve_fds == 0);
+
+    assert(parse_command_line(5, preserve_argv, &request, &error) == 0);
+    assert(request.options.create.preserve_fds == 2);
+    assert(parse_command_line(5, invalid_preserve_argv, &request, &error) ==
+           -1);
+    assert(strcmp(error,
+                  "--preserve-fds requires a non-negative descriptor count") ==
+           0);
 
     assert(parse_command_line(5, empty_pid_argv, &request, &error) == -1);
     assert(strcmp(error, "--pid-file requires a path") == 0);

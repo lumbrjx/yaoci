@@ -240,6 +240,9 @@ void dp_store_close(struct dp_store store);
 /** Make descriptors 0, 1, and 2 safe to inherit across execution. */
 enum error_code dp_prepare_standard_io(void);
 
+/** Verify that the requested contiguous inherited descriptors are open. */
+enum error_code dp_validate_inherited_fds(unsigned count);
+
 /** Create a child with fork and return its process identifier. */
 struct dp_pid_result dp_fork(void);
 
@@ -274,8 +277,9 @@ enum error_code dp_set_user(uid_t uid, gid_t gid, const gid_t *groups,
 /** Create a terminal session and connect its slave to standard I/O. */
 enum error_code dp_attach_terminal(int slave);
 
-/** Replace the calling process with a configured program. */
-enum error_code dp_execute(char **arguments, char **environment);
+/** Replace the caller while preserving only the requested inherited FDs. */
+enum error_code dp_execute(char **arguments, char **environment,
+                           unsigned preserve_fds);
 
 /** Report a child setup error and terminate without inherited cleanup. */
 _Noreturn void dp_abort_child(int error_descriptor, enum error_code error);

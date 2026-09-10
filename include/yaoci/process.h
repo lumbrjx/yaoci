@@ -56,6 +56,7 @@ enum process_status {
 struct process_request {
   struct process_settings settings;
   const char *rootfs;
+  unsigned preserve_fds;
 };
 
 /** Process creation outcome returned as one value. */

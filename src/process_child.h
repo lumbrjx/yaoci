@@ -7,8 +7,7 @@
 #include "yaoci/process.h"
 
 /** Run child setup and execute the configured program. */
-_Noreturn void run_process_child(struct process_settings settings,
-                                 struct creation_files files,
-                                 const char *rootfs);
+_Noreturn void run_process_child(struct process_request request,
+                                 struct creation_files files);
 
 #endif /* YAOCI_PROCESS_CHILD_H */

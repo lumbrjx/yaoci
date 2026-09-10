@@ -17,7 +17,7 @@ static enum error_code validate_request(struct process_request request) {
       (settings.mount_count != 0 &&
        !(settings.namespaces & DP_NAMESPACE_MOUNT)))
     return ERROR_MOUNT_CONFIG;
-  return ERROR_NONE;
+  return dp_validate_inherited_fds(request.preserve_fds);
 }
 
 struct process_result create_process(struct process_request request) {

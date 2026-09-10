@@ -38,8 +38,9 @@ static enum error_code wait_for_start(struct creation_files files) {
   return ERROR_NONE;
 }
 
-void run_process_child(struct process_settings settings,
-                       struct creation_files files, const char *rootfs) {
+void run_process_child(struct process_request request,
+                       struct creation_files files) {
+  struct process_settings settings = request.settings;
   enum error_code error;
 
   dp_close(files.terminal_master);
@@ -47,7 +48,8 @@ void run_process_child(struct process_settings settings,
   if (error)
     dp_abort_child(files.errors[1], error);
   if (settings.namespaces & DP_NAMESPACE_MOUNT) {
-    struct dp_fd_result reopened = dp_reopen_root(files.rootfs, rootfs);
+    struct dp_fd_result reopened =
+        dp_reopen_root(files.rootfs, request.rootfs);
 
     if (reopened.error)
       dp_abort_child(files.errors[1], reopened.error);
@@ -65,6 +67,7 @@ void run_process_child(struct process_settings settings,
     dp_abort_child(files.errors[1], error);
   error = wait_for_start(files);
   if (!error)
-    error = dp_execute(settings.arguments, settings.environment);
+    error = dp_execute(settings.arguments, settings.environment,
+                       request.preserve_fds);
   dp_abort_child(files.errors[1], error);
 }

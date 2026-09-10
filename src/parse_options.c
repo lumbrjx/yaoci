@@ -1,18 +1,42 @@
+#include <errno.h>
 #include <getopt.h>
+#include <limits.h>
 #include <stddef.h>
+#include <stdlib.h>
 
 #include "parse_options.h"
+
+enum create_option {
+  CREATE_OPTION_IGNORED = 1,
+  CREATE_OPTION_PRESERVE_FDS,
+};
+
+/** Parse the number of additional inherited descriptors to preserve. */
+static int parse_preserve_fds(const char *text, unsigned *count) {
+  char *end;
+  unsigned long value;
+
+  if (text == NULL || text[0] == '\0' || text[0] == '-')
+    return -1;
+  errno = 0;
+  value = strtoul(text, &end, 10);
+  if (errno != 0 || *end != '\0' || value > (unsigned long)INT_MAX - 2U)
+    return -1;
+  *count = (unsigned)value;
+  return 0;
+}
 
 int parse_create_options(int argc, char *argv[], struct create_options *options,
                          const char **error) {
   static const struct option long_options[] = {
       {"bundle", required_argument, NULL, 'b'},
       {"console-socket", required_argument, NULL, 'c'},
-      {"pidfd-socket", required_argument, NULL, 1},
+      {"pidfd-socket", required_argument, NULL, CREATE_OPTION_IGNORED},
       {"pid-file", required_argument, NULL, 'p'},
-      {"no-pivot", no_argument, NULL, 1},
-      {"no-new-keyring", no_argument, NULL, 1},
-      {"preserve-fds", required_argument, NULL, 1},
+      {"no-pivot", no_argument, NULL, CREATE_OPTION_IGNORED},
+      {"no-new-keyring", no_argument, NULL, CREATE_OPTION_IGNORED},
+      {"preserve-fds", required_argument, NULL,
+       CREATE_OPTION_PRESERVE_FDS},
       {NULL, 0, NULL, 0},
   };
   int option;
@@ -21,9 +45,11 @@ int parse_create_options(int argc, char *argv[], struct create_options *options,
   options->container_id = NULL;
   options->console_socket = NULL;
   options->pid_file = NULL;
+  options->preserve_fds = 0;
   opterr = 0;
   optind = 1;
-  while ((option = getopt_long(argc, argv, "b:c:", long_options, NULL)) != -1) {
+  while ((option = getopt_long(argc, argv, "b:c:p:", long_options, NULL)) !=
+         -1) {
     if (option == 'b' || option == 'c' || option == 'p') {
       if (optarg[0] == '\0') {
         if (option == 'b')
@@ -40,7 +66,12 @@ int parse_create_options(int argc, char *argv[], struct create_options *options,
         options->console_socket = optarg;
       else
         options->pid_file = optarg;
-    } else if (option != 1) {
+    } else if (option == CREATE_OPTION_PRESERVE_FDS) {
+      if (parse_preserve_fds(optarg, &options->preserve_fds) != 0) {
+        *error = "--preserve-fds requires a non-negative descriptor count";
+        return -1;
+      }
+    } else if (option != CREATE_OPTION_IGNORED) {
       *error = "unknown option";
       return -1;
     }

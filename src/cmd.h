@@ -29,6 +29,7 @@ struct create_options {
   const char *container_id;
   const char *console_socket;
   const char *pid_file;
+  unsigned preserve_fds;
 };
 
 struct start_options {

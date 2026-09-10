@@ -62,7 +62,8 @@ static enum error_code deliver_terminal(int *master, const char *path) {
 }
 
 /** Create a stopped process from a validated bundle configuration. */
-static struct process_result create_bundle_process(const char *bundle) {
+static struct process_result create_bundle_process(const char *bundle,
+                                                   unsigned preserve_fds) {
   struct process_result result = {0};
   struct process_request request;
   struct process_settings settings;
@@ -82,7 +83,9 @@ static struct process_result create_bundle_process(const char *bundle) {
     error = resolve_rootfs(bundle, config, rootfs);
   if (!error) {
     settings = config_process(config);
-    request = (struct process_request){settings, rootfs};
+    request = (struct process_request){.settings = settings,
+                                       .rootfs = rootfs,
+                                       .preserve_fds = preserve_fds};
     result = create_process(request);
   } else {
     result.error = error;
@@ -93,7 +96,8 @@ static struct process_result create_bundle_process(const char *bundle) {
 
 int cmd_create(const struct global_options *global,
                    const struct create_options *options) {
-  struct process_result created = create_bundle_process(options->bundle);
+  struct process_result created =
+      create_bundle_process(options->bundle, options->preserve_fds);
   struct dp_pid_file pid_file = {0};
   struct container_state state;
   enum error_code error;

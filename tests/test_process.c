@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/vfs.h>
 #include <time.h>
@@ -28,7 +29,7 @@ static void test_process_operations_complete_the_lifecycle(void)
     char *arguments[] = {"/bin/sleep", "30", NULL};
     struct process_settings settings = {
         .arguments = arguments, .environment = NULL, .directory = "/"};
-    struct process_request request = {settings, "/"};
+    struct process_request request = {.settings = settings, .rootfs = "/"};
     struct process_result created;
     struct process_check check;
 
@@ -59,7 +60,8 @@ static void test_process_enters_rootfs(void)
     char *arguments[] = {"/not-started", NULL};
     struct process_settings settings = {
         .arguments = arguments, .environment = NULL, .directory = "/"};
-    struct process_request request = {settings, temporary_root};
+    struct process_request request = {
+        .settings = settings, .rootfs = temporary_root};
     struct process_result created;
     ssize_t length;
 
@@ -85,7 +87,8 @@ static void test_missing_process_directory_is_reported(void)
     char *arguments[] = {"/not-started", NULL};
     struct process_settings settings = {
         .arguments = arguments, .environment = NULL, .directory = "/missing"};
-    struct process_request request = {settings, temporary_root};
+    struct process_request request = {
+        .settings = settings, .rootfs = temporary_root};
 
     if (geteuid() != 0)
         return;
@@ -113,7 +116,7 @@ static void test_process_applies_directory_and_environment(void)
     struct process_settings settings = {.arguments = arguments,
                                         .environment = environment,
                                         .directory = temporary_root};
-    struct process_request request = {settings, "/"};
+    struct process_request request = {.settings = settings, .rootfs = "/"};
     struct process_result created;
     struct process_check check = {PROCESS_ALIVE, ERROR_NONE};
     FILE *stream;
@@ -215,7 +218,7 @@ static void test_process_applies_user_and_groups(void)
                  .groups = groups,
                  .group_count = 2,
                  .configured = true}};
-    struct process_request request = {settings, "/"};
+    struct process_request request = {.settings = settings, .rootfs = "/"};
     struct process_result created;
 
     if (geteuid() != 0)
@@ -235,7 +238,7 @@ static void test_terminal_process_is_created(void)
     char *arguments[] = {"/not-started", NULL};
     struct process_settings settings = {
         .arguments = arguments, .directory = "/", .terminal = true};
-    struct process_request request = {settings, "/"};
+    struct process_request request = {.settings = settings, .rootfs = "/"};
     struct process_result created;
 
     created = create_process(request);
@@ -255,7 +258,7 @@ static void test_process_inherits_standard_output(void)
     char *arguments[] = {"/bin/sh", "-c", "printf pipe-ok", NULL};
     struct process_settings settings = {
         .arguments = arguments, .directory = "/"};
-    struct process_request request = {settings, "/"};
+    struct process_request request = {.settings = settings, .rootfs = "/"};
     struct process_result created;
     struct pollfd ready = {0};
     int output_pipe[2];
@@ -287,12 +290,89 @@ static void test_process_inherits_standard_output(void)
     assert(terminate_process(created.process) == ERROR_NONE);
 }
 
+struct inherited_channel {
+    int parent;
+    int saved_descriptor;
+};
+
+/** Put one close-on-exec socket at descriptor 3 for inheritance testing. */
+static struct inherited_channel open_inherited_channel(void)
+{
+    struct inherited_channel channel;
+    int connection[2];
+    int child_end;
+
+    channel.saved_descriptor = fcntl(3, F_DUPFD_CLOEXEC, 10);
+    if (channel.saved_descriptor == -1)
+        assert(errno == EBADF);
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, connection) ==
+           0);
+    child_end = connection[0];
+    channel.parent = connection[1];
+    if (channel.parent == 3) {
+        channel.parent = fcntl(channel.parent, F_DUPFD_CLOEXEC, 10);
+        assert(channel.parent >= 10);
+        assert(close(3) == 0);
+    }
+    if (child_end != 3) {
+        assert(dup2(child_end, 3) == 3);
+        assert(close(child_end) == 0);
+    }
+    assert(fcntl(3, F_SETFD, FD_CLOEXEC) == 0);
+    return channel;
+}
+
+/** Restore the descriptor table changed by open_inherited_channel. */
+static void close_inherited_channel(struct inherited_channel channel)
+{
+    assert(close(channel.parent) == 0);
+    if (channel.saved_descriptor >= 0) {
+        assert(dup2(channel.saved_descriptor, 3) == 3);
+        assert(close(channel.saved_descriptor) == 0);
+    }
+}
+
+static void test_process_preserves_requested_descriptors(void)
+{
+    char message[32] = {0};
+    char *arguments[] = {
+        "/bin/sh", "-c",
+        "printf preserved >&3; test ! -e /proc/self/fd/4 || printf leaked >&3",
+        NULL};
+    struct process_settings settings = {
+        .arguments = arguments, .directory = "/"};
+    struct process_request request = {
+        .settings = settings, .rootfs = "/", .preserve_fds = 1};
+    struct process_result created;
+    struct inherited_channel channel;
+    struct pollfd ready;
+    ssize_t length;
+
+    if (geteuid() != 0)
+        return;
+    channel = open_inherited_channel();
+
+    created = create_process(request);
+    assert(created.error == ERROR_NONE);
+    assert(close(3) == 0);
+    assert(start_process(created.process, created.execution_channel) ==
+           ERROR_NONE);
+    ready = (struct pollfd){.fd = channel.parent, .events = POLLIN};
+    assert(poll(&ready, 1, 5000) == 1);
+    length = read(channel.parent, message, sizeof(message) - 1);
+    assert(length > 0);
+    message[length] = '\0';
+    assert(strcmp(message, "preserved") == 0);
+    assert(terminate_process(created.process) == ERROR_NONE);
+    close_inherited_channel(channel);
+}
+
 static void test_process_reports_execution_failure(void)
 {
     char *arguments[] = {"/yaoci-executable-that-does-not-exist", NULL};
     struct process_settings settings = {
         .arguments = arguments, .directory = "/"};
-    struct process_request request = {settings, "/"};
+    struct process_request request = {.settings = settings, .rootfs = "/"};
     struct process_result created;
 
     if (geteuid() != 0)
@@ -312,7 +392,7 @@ static void test_pid_namespace_process_reaches_created_state(void)
         .arguments = arguments,
         .directory = "/",
         .namespaces = DP_NAMESPACE_PID};
-    struct process_request request = {settings, "/"};
+    struct process_request request = {.settings = settings, .rootfs = "/"};
     struct process_result created;
 
     if (geteuid() != 0)
@@ -365,7 +445,8 @@ static void test_process_applies_filesystem_mounts(void)
     assert(descriptor >= 0);
     assert(write(descriptor, "mount-ok", 8) == 8);
     assert(close(descriptor) == 0);
-    request = (struct process_request){settings, rootfs};
+    request = (struct process_request){.settings = settings,
+                                       .rootfs = rootfs};
     created = create_process(request);
     assert(created.error == ERROR_NONE);
     assert(snprintf(mount_path, sizeof(mount_path), "/proc/%lld/root/scratch",
@@ -402,6 +483,7 @@ void test_process_suite(void)
     test_process_applies_user_and_groups();
     test_terminal_process_is_created();
     test_process_inherits_standard_output();
+    test_process_preserves_requested_descriptors();
     test_process_reports_execution_failure();
     test_pid_namespace_process_reaches_created_state();
     test_process_applies_filesystem_mounts();

@@ -93,7 +93,7 @@ static void test_start_keeps_failed_execution_out_of_running_state(void)
     char *arguments[] = {"/yaoci-executable-that-does-not-exist", NULL};
     struct process_settings settings = {
         .arguments = arguments, .directory = "/"};
-    struct process_request request = {settings, "/"};
+    struct process_request request = {.settings = settings, .rootfs = "/"};
     struct global_options global = {0};
     struct start_options start = {"failed-start"};
     struct process_result created;
