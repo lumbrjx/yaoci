@@ -19,7 +19,8 @@ struct clone_child {
 static int run_cloned_child(void *argument) {
   struct clone_child *child = argument;
 
-  run_process_child(child->request.settings, child->files);
+  run_process_child(child->request.settings, child->files,
+                    child->request.rootfs);
 }
 
 struct child_handoff spawn_process(struct process_request request,
@@ -43,7 +44,7 @@ struct child_handoff spawn_process(struct process_request request,
   }
   if (handoff.child == 0 &&
       !(request.settings.namespaces & DP_NAMESPACE_PID)) {
-    run_process_child(request.settings, files);
+    run_process_child(request.settings, files, request.rootfs);
   }
   dp_close(files.rootfs);
   dp_close(files.errors[1]);

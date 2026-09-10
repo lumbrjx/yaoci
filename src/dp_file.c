@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "yaoci/dp.h"
@@ -39,6 +40,29 @@ struct dp_fd_result dp_open_root(const char *path) {
                         (struct dp_policy){3, 100});
   result.descriptor = request.descriptor;
   return result;
+}
+
+struct dp_fd_result dp_reopen_root(int current, const char *path) {
+  struct dp_fd_result reopened;
+  struct stat before;
+  struct stat after;
+
+  if (current < 0 || path == NULL)
+    return (struct dp_fd_result){-1, ERROR_INVALID_ARGUMENT};
+  reopened = dp_open_root(path);
+  if (reopened.error)
+    return reopened;
+  if (fstat(current, &before) == -1 ||
+      fstat(reopened.descriptor, &after) == -1 ||
+      before.st_dev != after.st_dev || before.st_ino != after.st_ino) {
+    close(reopened.descriptor);
+    return (struct dp_fd_result){-1, ERROR_ROOTFS_ENTER};
+  }
+  if (close(current) == -1) {
+    close(reopened.descriptor);
+    return (struct dp_fd_result){-1, ERROR_ROOTFS_ENTER};
+  }
+  return reopened;
 }
 
 /** Attempt to create a close-on-exec error pipe. */

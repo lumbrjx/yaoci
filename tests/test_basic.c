@@ -123,6 +123,36 @@ static void test_config_is_loaded(void)
     free_config(config);
 }
 
+static void test_mount_config_is_borrowed(void)
+{
+    char *options[] = {"nosuid", "size=4096"};
+    runtime_spec_schema_defs_mount mount = {
+        .source = "tmpfs",
+        .destination = "/scratch",
+        .options = options,
+        .options_len = 2,
+        .type = "tmpfs"};
+    runtime_spec_schema_defs_mount *mounts[] = {&mount};
+    oci_config *config = NULL;
+    struct process_settings settings;
+
+    assert(load_config("tests/fixtures", &config) == ERROR_NONE);
+    config->mounts = mounts;
+    config->mounts_len = 1;
+    assert(validate_config(config) == ERROR_NONE);
+    settings = config_process(config);
+    assert(settings.mount_count == 1);
+    assert(strcmp(settings.mounts[0].source, "tmpfs") == 0);
+    assert(strcmp(settings.mounts[0].destination, "/scratch") == 0);
+    assert(strcmp(settings.mounts[0].filesystem, "tmpfs") == 0);
+    assert(settings.mounts[0].options == options);
+    mount.destination = "relative";
+    assert(validate_config(config) == ERROR_MOUNT_CONFIG);
+    config->mounts = NULL;
+    config->mounts_len = 0;
+    free_config(config);
+}
+
 static void test_rootfs_cannot_escape_bundle(void)
 {
     char rootfs[PATH_MAX];
@@ -510,6 +540,7 @@ void test_basic_suite(void)
     test_command_parsing();
     test_invalid_config_is_rejected();
     test_config_is_loaded();
+    test_mount_config_is_borrowed();
     test_rootfs_cannot_escape_bundle();
     test_incomplete_config_is_rejected();
     test_config_symlink_is_rejected();

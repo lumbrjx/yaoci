@@ -1,5 +1,6 @@
 #include "process_resources.h"
 #include "process_spawn.h"
+#include "yaoci/dp.h"
 #include "yaoci/process.h"
 
 /** Validate one process creation request before acquiring resources. */
@@ -12,6 +13,10 @@ static enum error_code validate_request(struct process_request request) {
   if (settings.user.configured && settings.user.group_count != 0 &&
       settings.user.groups == NULL)
     return ERROR_INVALID_ARGUMENT;
+  if (settings.mount_count > PROCESS_MOUNT_MAX ||
+      (settings.mount_count != 0 &&
+       !(settings.namespaces & DP_NAMESPACE_MOUNT)))
+    return ERROR_MOUNT_CONFIG;
   return ERROR_NONE;
 }
 

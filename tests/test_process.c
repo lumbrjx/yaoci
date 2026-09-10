@@ -2,11 +2,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <linux/magic.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -322,6 +324,75 @@ static void test_pid_namespace_process_reaches_created_state(void)
     assert(terminate_process(created.process) == ERROR_NONE);
 }
 
+static void test_process_applies_filesystem_mounts(void)
+{
+    char temporary_root[] = "/tmp/yaoci-mounts.XXXXXX";
+    char rootfs[PATH_MAX];
+    char source[PATH_MAX];
+    char mounted_file[PATH_MAX];
+    char mount_path[PATH_MAX];
+    char content[16] = {0};
+    char *tmpfs_options[] = {"nosuid", "nodev", "size=4096"};
+    char *bind_options[] = {"rbind", "rprivate"};
+    char *arguments[] = {"/not-started", NULL};
+    struct process_settings settings = {
+        .arguments = arguments,
+        .directory = "/",
+        .mounts = {{.source = "tmpfs",
+                    .destination = "/scratch",
+                    .filesystem = "tmpfs",
+                    .options = tmpfs_options,
+                    .option_count = 3},
+                   {.source = source,
+                    .destination = "/etc/hosts",
+                    .filesystem = "bind",
+                    .options = bind_options,
+                    .option_count = 2}},
+        .mount_count = 2,
+        .namespaces = DP_NAMESPACE_MOUNT};
+    struct process_request request;
+    struct process_result created;
+    struct statfs filesystem;
+    int descriptor;
+
+    if (geteuid() != 0)
+        return;
+    assert(mkdtemp(temporary_root) != NULL);
+    assert(snprintf(rootfs, sizeof(rootfs), "%s/rootfs", temporary_root) > 0);
+    assert(snprintf(source, sizeof(source), "%s/hosts", temporary_root) > 0);
+    assert(mkdir(rootfs, 0700) == 0);
+    descriptor = open(source, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    assert(descriptor >= 0);
+    assert(write(descriptor, "mount-ok", 8) == 8);
+    assert(close(descriptor) == 0);
+    request = (struct process_request){settings, rootfs};
+    created = create_process(request);
+    assert(created.error == ERROR_NONE);
+    assert(snprintf(mount_path, sizeof(mount_path), "/proc/%lld/root/scratch",
+                    (long long)created.process.id) > 0);
+    assert(statfs(mount_path, &filesystem) == 0);
+    assert((unsigned long)filesystem.f_type == TMPFS_MAGIC);
+    assert(snprintf(mounted_file, sizeof(mounted_file),
+                    "/proc/%lld/root/etc/hosts",
+                    (long long)created.process.id) > 0);
+    descriptor = open(mounted_file, O_RDONLY);
+    assert(descriptor >= 0);
+    assert(read(descriptor, content, sizeof(content) - 1) == 8);
+    assert(strcmp(content, "mount-ok") == 0);
+    assert(close(descriptor) == 0);
+    assert(terminate_process(created.process) == ERROR_NONE);
+    assert(snprintf(mounted_file, sizeof(mounted_file), "%s/etc/hosts",
+                    rootfs) > 0);
+    assert(unlink(mounted_file) == 0);
+    assert(snprintf(mount_path, sizeof(mount_path), "%s/scratch", rootfs) > 0);
+    assert(rmdir(mount_path) == 0);
+    assert(snprintf(mount_path, sizeof(mount_path), "%s/etc", rootfs) > 0);
+    assert(rmdir(mount_path) == 0);
+    assert(unlink(source) == 0);
+    assert(rmdir(rootfs) == 0);
+    assert(rmdir(temporary_root) == 0);
+}
+
 void test_process_suite(void)
 {
     test_process_operations_complete_the_lifecycle();
@@ -333,4 +404,5 @@ void test_process_suite(void)
     test_process_inherits_standard_output();
     test_process_reports_execution_failure();
     test_pid_namespace_process_reaches_created_state();
+    test_process_applies_filesystem_mounts();
 }

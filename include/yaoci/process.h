@@ -8,6 +8,8 @@
 
 #include "yaoci/errors.h"
 
+#define PROCESS_MOUNT_MAX 64
+
 /** User and groups assigned to a process before it executes. */
 struct user_settings {
   uid_t uid;
@@ -17,12 +19,23 @@ struct user_settings {
   bool configured;
 };
 
+/** Borrowed configuration for one filesystem mount. */
+struct mount_settings {
+  const char *source;
+  const char *destination;
+  const char *filesystem;
+  char **options;
+  size_t option_count;
+};
+
 /** Borrowed settings used to prepare and execute a process. */
 struct process_settings {
   char **arguments;
   char **environment;
   const char *directory;
   struct user_settings user;
+  struct mount_settings mounts[PROCESS_MOUNT_MAX];
+  size_t mount_count;
   bool terminal;
   unsigned namespaces;
 };

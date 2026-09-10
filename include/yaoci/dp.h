@@ -11,6 +11,8 @@
 
 #include "yaoci/errors.h"
 
+struct mount_settings;
+
 /** Bounded delivery policy for one platform operation. */
 struct dp_policy {
   unsigned attempts;
@@ -175,6 +177,9 @@ enum dp_namespace {
 /** Open a directory for safe rootfs entry. */
 struct dp_fd_result dp_open_root(const char *path);
 
+/** Reopen the same root directory after changing mount namespaces. */
+struct dp_fd_result dp_reopen_root(int current, const char *path);
+
 /** Open and validate config.json below a bundle directory. */
 struct dp_stream_result dp_open_config(const char *bundle);
 
@@ -277,6 +282,10 @@ _Noreturn void dp_abort_child(int error_descriptor, enum error_code error);
 
 /** Enter non-PID namespaces requested by a process. */
 enum error_code dp_enter_namespaces(unsigned namespaces);
+
+/** Apply ordered filesystem mounts below an opened root directory. */
+enum error_code dp_apply_mounts(int root, const struct mount_settings *mounts,
+                                size_t count);
 
 /** Return clone flags required while creating a namespaced child. */
 int dp_namespace_clone_flags(unsigned namespaces);

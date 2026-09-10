@@ -36,6 +36,8 @@ enum error_code load_config(const char *bundle, oci_config **config) {
 }
 
 enum error_code validate_config(const oci_config *config) {
+  size_t index;
+
   if (config == NULL) {
     return ERROR_CONFIG_MISSING;
   }
@@ -60,6 +62,18 @@ enum error_code validate_config(const oci_config *config) {
   if (config->solaris != NULL || config->windows != NULL ||
       config->vm != NULL || config->zos != NULL || config->freebsd != NULL) {
     return ERROR_NON_LINUX_CONFIG;
+  }
+  if (config->mounts_len > PROCESS_MOUNT_MAX ||
+      (config->mounts_len != 0 && config->mounts == NULL))
+    return ERROR_MOUNT_CONFIG;
+  for (index = 0; index < config->mounts_len; index++) {
+    runtime_spec_schema_defs_mount *mount = config->mounts[index];
+
+    if (mount == NULL || mount->destination == NULL ||
+        mount->destination[0] != '/' || mount->type == NULL ||
+        mount->type[0] == '\0' ||
+        (mount->options_len != 0 && mount->options == NULL))
+      return ERROR_MOUNT_CONFIG;
   }
 
   return ERROR_NONE;
@@ -130,6 +144,18 @@ struct process_settings config_process(const oci_config *config) {
       else if (strcmp(type, "user") == 0)
         settings.namespaces |= DP_NAMESPACE_USER;
     }
+  }
+  settings.mount_count = config->mounts_len;
+  if (settings.mount_count > PROCESS_MOUNT_MAX)
+    settings.mount_count = PROCESS_MOUNT_MAX;
+  for (size_t index = 0; index < settings.mount_count; index++) {
+    runtime_spec_schema_defs_mount *mount = config->mounts[index];
+
+    settings.mounts[index].source = mount->source;
+    settings.mounts[index].destination = mount->destination;
+    settings.mounts[index].filesystem = mount->type;
+    settings.mounts[index].options = mount->options;
+    settings.mounts[index].option_count = mount->options_len;
   }
   if (config->process->user != NULL) {
     settings.user.uid = config->process->user->uid;

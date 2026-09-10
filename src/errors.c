@@ -33,6 +33,12 @@ const char *error_message(enum error_code code) {
     return "relative root filesystem escapes the bundle";
   case ERROR_ROOTFS_ENTER:
     return "cannot enter the container root filesystem";
+  case ERROR_MOUNT_CONFIG:
+    return "invalid mount configuration";
+  case ERROR_MOUNT_DESTINATION:
+    return "cannot prepare mount destination";
+  case ERROR_MOUNT_APPLY:
+    return "cannot apply configured mount";
   case ERROR_PROCESS_REQUIRED:
     return "process is required";
   case ERROR_PROCESS_ARGS_REQUIRED:
