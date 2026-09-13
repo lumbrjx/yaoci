@@ -45,6 +45,10 @@ static void test_command_parsing(void)
         "/run/containerd/log.json", "--log-format", "json", "create",
         "--bundle", "bundle", "--pid-file", "/run/containerd/pid", "id"};
     char *empty_pid_argv[] = {"yaoci", "create", "--pid-file", "", "id"};
+    char *pidfd_argv[] = {
+        "yaoci", "create", "--pidfd-socket", "/run/containerd/pidfd", "id"};
+    char *empty_pidfd_argv[] = {
+        "yaoci", "create", "--pidfd-socket", "", "id"};
     char *preserve_argv[] = {
         "yaoci", "create", "--preserve-fds", "2", "id"};
     char *invalid_preserve_argv[] = {
@@ -68,6 +72,12 @@ static void test_command_parsing(void)
 
     assert(parse_command_line(5, empty_pid_argv, &request, &error) == -1);
     assert(strcmp(error, "--pid-file requires a path") == 0);
+
+    assert(parse_command_line(5, pidfd_argv, &request, &error) == 0);
+    assert(strcmp(request.options.create.pidfd_socket,
+                  "/run/containerd/pidfd") == 0);
+    assert(parse_command_line(5, empty_pidfd_argv, &request, &error) == -1);
+    assert(strcmp(error, "--pidfd-socket requires a path") == 0);
 
     assert(parse_command_line(13, docker_create_argv, &request, &error) == 0);
     assert(request.command == COMMAND_CREATE);

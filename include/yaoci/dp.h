@@ -103,6 +103,7 @@ struct dp_store {
 };
 
 #define DP_SOCKET_PATH_MAX 108
+#define DP_DESCRIPTOR_NAME_MAX 255
 
 /** Unix socket creation policy. */
 struct dp_socket_options {
@@ -134,6 +135,7 @@ struct dp_socket_io {
 /** Result of receiving a descriptor over a Unix socket. */
 struct dp_descriptor_result {
   int descriptor;
+  char name[DP_DESCRIPTOR_NAME_MAX + 1];
   enum error_code error;
 };
 
@@ -264,6 +266,9 @@ struct dp_pid_result dp_fork(void);
 struct dp_pid_result dp_clone(dp_child_entry entry, void *argument,
                               void *stack_top, int flags);
 
+/** Open a stable kernel descriptor for a process ID. */
+struct dp_fd_result dp_open_pidfd(int64_t process);
+
 /** Deliver a signal to a process with bounded EINTR retry. */
 enum error_code dp_signal(pid_t process, int signal);
 
@@ -332,8 +337,9 @@ struct dp_socket_io dp_socket_read(struct dp_socket socket, void *data,
 struct dp_socket_io dp_socket_write(struct dp_socket socket, const void *data,
                                     size_t size);
 
-/** Transfer an open descriptor over a connected Unix socket. */
-enum error_code dp_socket_send_fd(struct dp_socket socket, int descriptor);
+/** Transfer a named open descriptor over a connected Unix socket. */
+enum error_code dp_socket_send_fd(struct dp_socket socket, int descriptor,
+                                  const char *name);
 
 /** Receive an open descriptor from a connected Unix socket. */
 struct dp_descriptor_result dp_socket_receive_fd(struct dp_socket socket);

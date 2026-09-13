@@ -8,6 +8,7 @@
 
 enum create_option {
   CREATE_OPTION_IGNORED = 1,
+  CREATE_OPTION_PIDFD_SOCKET,
   CREATE_OPTION_PRESERVE_FDS,
 };
 
@@ -31,7 +32,7 @@ int parse_create_options(int argc, char *argv[], struct create_options *options,
   static const struct option long_options[] = {
       {"bundle", required_argument, NULL, 'b'},
       {"console-socket", required_argument, NULL, 'c'},
-      {"pidfd-socket", required_argument, NULL, CREATE_OPTION_IGNORED},
+      {"pidfd-socket", required_argument, NULL, CREATE_OPTION_PIDFD_SOCKET},
       {"pid-file", required_argument, NULL, 'p'},
       {"no-pivot", no_argument, NULL, CREATE_OPTION_IGNORED},
       {"no-new-keyring", no_argument, NULL, CREATE_OPTION_IGNORED},
@@ -44,6 +45,7 @@ int parse_create_options(int argc, char *argv[], struct create_options *options,
   options->bundle = ".";
   options->container_id = NULL;
   options->console_socket = NULL;
+  options->pidfd_socket = NULL;
   options->pid_file = NULL;
   options->preserve_fds = 0;
   opterr = 0;
@@ -66,6 +68,12 @@ int parse_create_options(int argc, char *argv[], struct create_options *options,
         options->console_socket = optarg;
       else
         options->pid_file = optarg;
+    } else if (option == CREATE_OPTION_PIDFD_SOCKET) {
+      if (optarg[0] == '\0') {
+        *error = "--pidfd-socket requires a path";
+        return -1;
+      }
+      options->pidfd_socket = optarg;
     } else if (option == CREATE_OPTION_PRESERVE_FDS) {
       if (parse_preserve_fds(optarg, &options->preserve_fds) != 0) {
         *error = "--preserve-fds requires a non-negative descriptor count";

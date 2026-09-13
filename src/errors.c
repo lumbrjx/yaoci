@@ -99,6 +99,8 @@ const char *error_message(enum error_code code) {
     return "out of memory";
   case ERROR_PROCESS_CREATE:
     return "cannot create container process";
+  case ERROR_PROCESS_DESCRIPTOR:
+    return "cannot open container process descriptor";
   case ERROR_PROCESS_TIMEOUT:
     return "container process operation timed out";
   case ERROR_PROCESS_INSPECT:

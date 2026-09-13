@@ -179,10 +179,10 @@ struct dp_socket_io dp_socket_write(struct dp_socket socket, const void *data,
   return result;
 }
 
-enum error_code dp_socket_send_fd(struct dp_socket socket,
-                                       int descriptor) {
-  char byte = 0;
-  struct iovec payload = {&byte, sizeof(byte)};
+enum error_code dp_socket_send_fd(struct dp_socket socket, int descriptor,
+                                  const char *name) {
+  size_t name_size;
+  struct iovec payload;
   union {
     struct cmsghdr alignment;
     char bytes[CMSG_SPACE(sizeof(descriptor))];
@@ -190,8 +190,12 @@ enum error_code dp_socket_send_fd(struct dp_socket socket,
   struct msghdr message = {0};
   struct cmsghdr *header;
 
-  if (descriptor < 0)
+  if (descriptor < 0 || name == NULL || *name == '\0')
     return ERROR_INVALID_ARGUMENT;
+  name_size = strlen(name);
+  if (name_size > DP_DESCRIPTOR_NAME_MAX)
+    return ERROR_INVALID_ARGUMENT;
+  payload = (struct iovec){(void *)name, name_size};
   message.msg_iov = &payload;
   message.msg_iovlen = 1;
   message.msg_control = control.bytes;
@@ -202,28 +206,28 @@ enum error_code dp_socket_send_fd(struct dp_socket socket,
   header->cmsg_len = CMSG_LEN(sizeof(descriptor));
   memcpy(CMSG_DATA(header), &descriptor, sizeof(descriptor));
   return sendmsg(socket.descriptor, &message, MSG_NOSIGNAL) ==
-                 (ssize_t)sizeof(byte)
+                 (ssize_t)name_size
              ? ERROR_NONE
              : ERROR_SOCKET_DESCRIPTOR;
 }
 
 struct dp_descriptor_result dp_socket_receive_fd(struct dp_socket socket) {
   struct dp_descriptor_result result = {.descriptor = -1};
-  char byte;
-  struct iovec payload = {&byte, sizeof(byte)};
+  struct iovec payload = {result.name, DP_DESCRIPTOR_NAME_MAX};
   union {
     struct cmsghdr alignment;
     char bytes[CMSG_SPACE(sizeof(result.descriptor))];
   } control = {0};
   struct msghdr message = {0};
   struct cmsghdr *header;
+  ssize_t received;
 
   message.msg_iov = &payload;
   message.msg_iovlen = 1;
   message.msg_control = control.bytes;
   message.msg_controllen = sizeof(control.bytes);
-  if (recvmsg(socket.descriptor, &message, MSG_CMSG_CLOEXEC) !=
-      (ssize_t)sizeof(byte)) {
+  received = recvmsg(socket.descriptor, &message, MSG_CMSG_CLOEXEC);
+  if (received <= 0 || (message.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) != 0) {
     result.error = ERROR_SOCKET_DESCRIPTOR;
     return result;
   }
@@ -235,6 +239,7 @@ struct dp_descriptor_result dp_socket_receive_fd(struct dp_socket socket) {
     return result;
   }
   memcpy(&result.descriptor, CMSG_DATA(header), sizeof(result.descriptor));
+  result.name[received] = '\0';
   return result;
 }
 

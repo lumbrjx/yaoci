@@ -3,9 +3,11 @@
 #endif
 
 #include <errno.h>
+#include <limits.h>
 #include <poll.h>
 #include <sched.h>
 #include <signal.h>
+#include <sys/pidfd.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -46,6 +48,20 @@ struct dp_pid_result dp_clone(dp_child_entry entry, void *argument,
   pid = clone(entry, stack_top, flags, argument);
   return pid == -1 ? (struct dp_pid_result){-1, ERROR_PROCESS_CREATE}
                    : (struct dp_pid_result){pid, ERROR_NONE};
+}
+
+struct dp_fd_result dp_open_pidfd(int64_t process) {
+  struct dp_fd_result result = {-1, ERROR_NONE};
+
+  if (process <= 0 || process > INT_MAX) {
+    result.error = ERROR_INVALID_ARGUMENT;
+    return result;
+  }
+  result.descriptor = pidfd_open((pid_t)process, 0);
+  if (result.descriptor == -1)
+    result.error = errno == ESRCH ? ERROR_PROCESS_NOT_FOUND
+                                  : ERROR_PROCESS_DESCRIPTOR;
+  return result;
 }
 
 enum error_code dp_signal(pid_t process, int signal) {

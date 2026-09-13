@@ -27,6 +27,7 @@ static void test_commands_complete_the_container_lifecycle(void)
     char debug_path[PATH_MAX];
     char invalid_root[PATH_MAX];
     char pid_path[PATH_MAX];
+    char pidfd_path[PATH_MAX];
     char pid_text[32] = {0};
     struct global_options global = {0};
     struct create_options create = {
@@ -34,6 +35,10 @@ static void test_commands_complete_the_container_lifecycle(void)
     struct start_options start = {"command-test"};
     struct kill_options kill = {"command-test", "TERM"};
     struct delete_options delete = {"command-test", false};
+    struct dp_socket_result listener;
+    struct dp_socket_result connection;
+    struct dp_descriptor_result pidfd;
+    struct pollfd event;
 
     assert(mkdtemp(temporary_root) != NULL);
     assert(snprintf(debug_path, sizeof(debug_path), "%s/debug", temporary_root) >
@@ -41,6 +46,8 @@ static void test_commands_complete_the_container_lifecycle(void)
     assert(snprintf(invalid_root, sizeof(invalid_root), "%s/not-a-directory",
                     temporary_root) > 0);
     assert(snprintf(pid_path, sizeof(pid_path), "%s/container.pid",
+                    temporary_root) > 0);
+    assert(snprintf(pidfd_path, sizeof(pidfd_path), "%s/pidfd.sock",
                     temporary_root) > 0);
     create.pid_file = pid_path;
     assert(configure_debug_capture(debug_path, 0, NULL) == ERROR_NONE);
@@ -54,7 +61,24 @@ static void test_commands_complete_the_container_lifecycle(void)
         assert(rmdir(temporary_root) == 0);
         return;
     }
+    create.pidfd_socket = pidfd_path;
+    assert(cmd_create(&global, &create) == 125);
+    assert(access(pid_path, F_OK) == -1 && errno == ENOENT);
+    listener = dp_socket_listen((struct dp_socket_options){
+        .path = pidfd_path, .permissions = 0600});
+    assert(listener.error == ERROR_NONE);
     assert(cmd_create(&global, &create) == 0);
+    connection = dp_socket_accept(listener.socket);
+    assert(connection.error == ERROR_NONE);
+    pidfd = dp_socket_receive_fd(connection.socket);
+    assert(pidfd.error == ERROR_NONE);
+    assert(strcmp(pidfd.name, "init") == 0);
+    event = (struct pollfd){.fd = pidfd.descriptor, .events = POLLIN};
+    assert(poll(&event, 1, 0) == 0);
+    assert(close(pidfd.descriptor) == 0);
+    assert(dp_socket_close(connection.socket) == ERROR_NONE);
+    assert(dp_socket_close(listener.socket) == ERROR_NONE);
+    create.pidfd_socket = NULL;
     {
         struct state_session session =
             open_state(global.root, create.container_id);

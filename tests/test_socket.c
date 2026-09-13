@@ -85,9 +85,11 @@ static void test_socket_manager(void)
     assert(!configured.socket.nonblocking);
     peer.socket = configured.socket;
     assert(pipe2(transfer, O_CLOEXEC) == 0);
-    assert(dp_socket_send_fd(client.socket, transfer[1]) == ERROR_NONE);
+    assert(dp_socket_send_fd(client.socket, transfer[1], "test") ==
+           ERROR_NONE);
     descriptor = dp_socket_receive_fd(peer.socket);
     assert(descriptor.error == ERROR_NONE);
+    assert(strcmp(descriptor.name, "test") == 0);
     assert(close(transfer[1]) == 0);
     assert(write(descriptor.descriptor, "x", 1) == 1);
     assert(read(transfer[0], &descriptor_byte, 1) == 1);

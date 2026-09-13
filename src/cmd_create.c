@@ -52,12 +52,37 @@ static enum error_code deliver_terminal(int *master, const char *path) {
     *master = -1;
     return connection.error;
   }
-  error = dp_socket_send_fd(connection.socket, *master);
+  error = dp_socket_send_fd(connection.socket, *master, "console");
   if (dp_socket_close(connection.socket) && !error)
     error = ERROR_SOCKET_CLOSE;
   if (dp_close_terminal(*master) && !error)
     error = ERROR_TERMINAL_CLOSE;
   *master = -1;
+  return error;
+}
+
+/** Deliver a stable container process descriptor to the requested socket. */
+static enum error_code deliver_process_descriptor(
+    struct process_identity process, const char *path) {
+  struct dp_fd_result pidfd;
+  struct dp_socket_result connection;
+  enum error_code error;
+
+  if (path == NULL)
+    return ERROR_NONE;
+  pidfd = dp_open_pidfd(process.id);
+  if (pidfd.error)
+    return pidfd.error;
+  connection = dp_socket_connect((struct dp_socket_options){.path = path});
+  if (connection.error) {
+    dp_close(pidfd.descriptor);
+    return connection.error;
+  }
+  error = dp_socket_send_fd(connection.socket, pidfd.descriptor, "init");
+  if (dp_socket_close(connection.socket) && !error)
+    error = ERROR_SOCKET_CLOSE;
+  if (dp_close(pidfd.descriptor) && !error)
+    error = ERROR_PROCESS_CLEANUP;
   return error;
 }
 
@@ -107,6 +132,9 @@ int cmd_create(const struct global_options *global,
     return fail_command_detail("create", created.error, created.detail);
   error = deliver_terminal(&created.terminal_master,
                            options->console_socket);
+  if (!error)
+    error = deliver_process_descriptor(created.process,
+                                       options->pidfd_socket);
   if (error)
     return cancel_create(created.process, &pid_file, error);
   if (options->pid_file != NULL) {
