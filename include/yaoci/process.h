@@ -28,6 +28,18 @@ struct mount_settings {
   size_t option_count;
 };
 
+/** Backend selected to manage one container control group. */
+enum cgroup_manager {
+  CGROUP_MANAGER_FILESYSTEM,
+  CGROUP_MANAGER_SYSTEMD,
+};
+
+/** Borrowed cgroup location and the backend that interprets it. */
+struct cgroup_settings {
+  const char *path;
+  enum cgroup_manager manager;
+};
+
 /** Borrowed settings used to prepare and execute a process. */
 struct process_settings {
   char **arguments;
@@ -55,6 +67,7 @@ enum process_status {
 /** Complete input required to create one container process. */
 struct process_request {
   struct process_settings settings;
+  struct cgroup_settings cgroup;
   const char *rootfs;
   unsigned preserve_fds;
 };

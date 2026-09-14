@@ -167,6 +167,43 @@ struct process_settings config_process(const oci_config *config) {
   return settings;
 }
 
+/** Return whether a systemd path contains its three required fields. */
+static bool valid_systemd_cgroup_path(const char *path) {
+  unsigned separators = 0;
+
+  while (*path != '\0') {
+    if (*path == ':')
+      separators++;
+    path++;
+  }
+  return separators == 2;
+}
+
+enum error_code validate_cgroup_config(const oci_config *config,
+                                       enum cgroup_manager manager) {
+  const char *path;
+
+  if (config == NULL || (manager != CGROUP_MANAGER_FILESYSTEM &&
+                         manager != CGROUP_MANAGER_SYSTEMD))
+    return ERROR_INVALID_ARGUMENT;
+  path = config->linux != NULL ? config->linux->cgroups_path : NULL;
+  if (manager == CGROUP_MANAGER_SYSTEMD && path != NULL && *path != '\0' &&
+      !valid_systemd_cgroup_path(path))
+    return ERROR_CGROUP_CONFIG;
+  return ERROR_NONE;
+}
+
+struct cgroup_settings config_cgroup(const oci_config *config,
+                                     enum cgroup_manager manager) {
+  struct cgroup_settings settings = {.manager = manager};
+
+  if (config != NULL && config->linux != NULL &&
+      config->linux->cgroups_path != NULL &&
+      config->linux->cgroups_path[0] != '\0')
+    settings.path = config->linux->cgroups_path;
+  return settings;
+}
+
 enum error_code make_config_json(const oci_config *config, char **json) {
   char *generate_error = NULL;
 

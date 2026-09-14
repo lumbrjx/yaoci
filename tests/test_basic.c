@@ -44,6 +44,8 @@ static void test_command_parsing(void)
         "yaoci", "--root", "/run/containerd/runc/moby", "--log",
         "/run/containerd/log.json", "--log-format", "json", "create",
         "--bundle", "bundle", "--pid-file", "/run/containerd/pid", "id"};
+    char *systemd_create_argv[] = {
+        "yaoci", "--systemd-cgroup", "create", "id"};
     char *empty_pid_argv[] = {"yaoci", "create", "--pid-file", "", "id"};
     char *pidfd_argv[] = {
         "yaoci", "create", "--pidfd-socket", "/run/containerd/pidfd", "id"};
@@ -60,6 +62,9 @@ static void test_command_parsing(void)
     assert(strcmp(request.options.create.bundle, "bundle") == 0);
     assert(request.options.create.pid_file == NULL);
     assert(strcmp(request.options.create.container_id, "id") == 0);
+
+    assert(parse_command_line(4, systemd_create_argv, &request, &error) == 0);
+    assert(request.global.systemd_cgroup);
     assert(request.options.create.preserve_fds == 0);
 
     assert(parse_command_line(5, preserve_argv, &request, &error) == 0);
@@ -173,6 +178,36 @@ static void test_mount_config_is_borrowed(void)
     assert(validate_config(config) == ERROR_MOUNT_CONFIG);
     config->mounts = NULL;
     config->mounts_len = 0;
+    free_config(config);
+}
+
+static void test_cgroup_config_is_borrowed_and_validated(void)
+{
+    runtime_spec_schema_config_linux linux_config = {
+        .cgroups_path = "system.slice:docker:fixture"};
+    oci_config *config = NULL;
+    struct cgroup_settings settings;
+
+    assert(load_config("tests/fixtures", &config) == ERROR_NONE);
+    config->linux = &linux_config;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_FILESYSTEM) ==
+           ERROR_NONE);
+    settings = config_cgroup(config, CGROUP_MANAGER_FILESYSTEM);
+    assert(settings.manager == CGROUP_MANAGER_FILESYSTEM);
+    assert(settings.path == linux_config.cgroups_path);
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_NONE);
+    settings = config_cgroup(config, CGROUP_MANAGER_SYSTEMD);
+    assert(settings.manager == CGROUP_MANAGER_SYSTEMD);
+    assert(settings.path == linux_config.cgroups_path);
+    linux_config.cgroups_path = "system.slice/docker/fixture";
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    linux_config.cgroups_path = "";
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_NONE);
+    assert(config_cgroup(config, CGROUP_MANAGER_SYSTEMD).path == NULL);
+    config->linux = NULL;
     free_config(config);
 }
 
@@ -590,6 +625,7 @@ void test_basic_suite(void)
     test_invalid_config_is_rejected();
     test_config_is_loaded();
     test_mount_config_is_borrowed();
+    test_cgroup_config_is_borrowed_and_validated();
     test_rootfs_cannot_escape_bundle();
     test_incomplete_config_is_rejected();
     test_config_symlink_is_rejected();

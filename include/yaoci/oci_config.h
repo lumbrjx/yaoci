@@ -39,6 +39,14 @@ enum error_code resolve_rootfs(const char *bundle, const oci_config *config,
 /** Return borrowed settings for the configured process. */
 struct process_settings config_process(const oci_config *config);
 
+/** Validate cgroupsPath according to the selected cgroup manager. */
+enum error_code validate_cgroup_config(const oci_config *config,
+                                       enum cgroup_manager manager);
+
+/** Return the normalized borrowed cgroup request. */
+struct cgroup_settings config_cgroup(const oci_config *config,
+                                     enum cgroup_manager manager);
+
 /** Serialize config to an allocated JSON string. */
 enum error_code make_config_json(const oci_config *config, char **json);
 
