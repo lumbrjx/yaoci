@@ -20,6 +20,7 @@ static enum error_code set_text(char *destination, size_t capacity,
 enum error_code init_state(struct container_state *state,
                            const char *container_id, const char *bundle,
                            struct process_identity process,
+                           struct cgroup_identity cgroup,
                            int execution_channel) {
   enum error_code error;
 
@@ -32,6 +33,7 @@ enum error_code init_state(struct container_state *state,
   if (error)
     return error;
   state->process = process;
+  state->cgroup = cgroup;
   state->execution_channel = execution_channel;
   state->status = CONTAINER_CREATED;
   return ERROR_NONE;

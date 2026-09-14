@@ -1,0 +1,267 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "yaoci/dp.h"
+
+#define CGROUP_PROCESSES "cgroup.procs"
+#define CGROUP_V2_MARKER "cgroup.controllers"
+
+/** Open and validate a cgroup-v2 hierarchy root. */
+static struct dp_fd_result open_cgroup_root(const char *root) {
+  int marker;
+  int descriptor;
+
+  if (root == NULL || *root == '\0')
+    return (struct dp_fd_result){-1, ERROR_INVALID_ARGUMENT};
+  descriptor = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  if (descriptor == -1)
+    return (struct dp_fd_result){-1, ERROR_CGROUP_CREATE};
+  marker = openat(descriptor, CGROUP_V2_MARKER,
+                  O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  if (marker == -1) {
+    close(descriptor);
+    return (struct dp_fd_result){-1, ERROR_CGROUP_CREATE};
+  }
+  if (close(marker) == -1) {
+    close(descriptor);
+    return (struct dp_fd_result){-1, ERROR_CGROUP_CREATE};
+  }
+  return (struct dp_fd_result){descriptor, ERROR_NONE};
+}
+
+/** Read one safe cgroup path component and advance its cursor. */
+static enum error_code next_component(const char **cursor,
+                                      char component[NAME_MAX + 1]) {
+  size_t length = 0;
+
+  while (**cursor == '/')
+    (*cursor)++;
+  while ((*cursor)[length] != '\0' && (*cursor)[length] != '/')
+    length++;
+  if (length == 0 || length > NAME_MAX)
+    return ERROR_CGROUP_CONFIG;
+  memcpy(component, *cursor, length);
+  component[length] = '\0';
+  *cursor += length;
+  if (strcmp(component, ".") == 0 || strcmp(component, "..") == 0)
+    return ERROR_CGROUP_CONFIG;
+  return ERROR_NONE;
+}
+
+/** Return whether no further cgroup path component remains. */
+static bool path_complete(const char *cursor) {
+  while (*cursor == '/')
+    cursor++;
+  return *cursor == '\0';
+}
+
+/** Create or open one cgroup directory without following symbolic links. */
+static struct dp_fd_result open_component(int parent, const char *name,
+                                          bool *created) {
+  int descriptor;
+
+  *created = mkdirat(parent, name, 0755) == 0;
+  if (!*created && errno != EEXIST)
+    return (struct dp_fd_result){-1, ERROR_CGROUP_CREATE};
+  descriptor =
+      openat(parent, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  if (descriptor == -1) {
+    if (*created)
+      unlinkat(parent, name, AT_REMOVEDIR);
+    return (struct dp_fd_result){-1, ERROR_CGROUP_CREATE};
+  }
+  return (struct dp_fd_result){descriptor, ERROR_NONE};
+}
+
+struct dp_cgroup dp_cgroup_prepare(const char *root, const char *path) {
+  struct dp_cgroup result = {.directory = -1};
+  struct dp_fd_result current;
+  const char *cursor = path;
+  char component[NAME_MAX + 1];
+
+  if (path == NULL || *path == '\0' || path_complete(path)) {
+    result.error = ERROR_CGROUP_CONFIG;
+    return result;
+  }
+  current = open_cgroup_root(root);
+  if (current.error) {
+    result.error = current.error;
+    return result;
+  }
+  while (!path_complete(cursor)) {
+    struct dp_fd_result next;
+    bool created;
+
+    result.error = next_component(&cursor, component);
+    if (result.error)
+      break;
+    next = open_component(current.descriptor, component, &created);
+    if (next.error) {
+      result.error = next.error;
+      break;
+    }
+    close(current.descriptor);
+    current = next;
+    if (path_complete(cursor))
+      result.created = created;
+  }
+  if (result.error) {
+    close(current.descriptor);
+    return result;
+  }
+  result.directory = current.descriptor;
+  return result;
+}
+
+/** Return whether one cgroup.procs stream contains the requested PID. */
+static bool contains_process(int descriptor, pid_t process,
+                             enum error_code *error) {
+  char buffer[256];
+  long value = 0;
+  bool digits = false;
+  ssize_t size;
+  unsigned interruptions = 0;
+
+  while ((size = read(descriptor, buffer, sizeof(buffer))) != 0) {
+    ssize_t index;
+
+    if (size < 0) {
+      if (errno == EINTR && ++interruptions < 3)
+        continue;
+      *error = ERROR_CGROUP_VERIFY;
+      return false;
+    }
+    interruptions = 0;
+    for (index = 0; index < size; index++) {
+      unsigned char character = (unsigned char)buffer[index];
+
+      if (isdigit(character)) {
+        if (value > (LONG_MAX - (character - '0')) / 10) {
+          *error = ERROR_CGROUP_VERIFY;
+          return false;
+        }
+        value = value * 10 + character - '0';
+        digits = true;
+      } else if (isspace(character) && digits) {
+        if (value == (long)process)
+          return true;
+        value = 0;
+        digits = false;
+      } else if (!isspace(character)) {
+        *error = ERROR_CGROUP_VERIFY;
+        return false;
+      }
+    }
+  }
+  return digits && value == (long)process;
+}
+
+enum error_code dp_cgroup_join(struct dp_cgroup cgroup, pid_t process) {
+  char record[32];
+  struct dp_fd_io written;
+  enum error_code error = ERROR_NONE;
+  int descriptor;
+  int length;
+
+  if (cgroup.directory < 0 || process <= 0)
+    return ERROR_INVALID_ARGUMENT;
+  descriptor = openat(cgroup.directory, CGROUP_PROCESSES,
+                      O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+  if (descriptor == -1)
+    return ERROR_CGROUP_JOIN;
+  length = snprintf(record, sizeof(record), "%ld\n", (long)process);
+  if (length < 0 || (size_t)length >= sizeof(record))
+    error = ERROR_CGROUP_JOIN;
+  if (!error) {
+    written = dp_write(descriptor, record, (size_t)length);
+    if (written.error || written.size != (size_t)length)
+      error = ERROR_CGROUP_JOIN;
+  }
+  if (close(descriptor) == -1 && !error)
+    error = ERROR_CGROUP_JOIN;
+  if (error)
+    return error;
+  descriptor = openat(cgroup.directory, CGROUP_PROCESSES,
+                      O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  if (descriptor == -1)
+    return ERROR_CGROUP_VERIFY;
+  if (!contains_process(descriptor, process, &error) && !error)
+    error = ERROR_CGROUP_VERIFY;
+  if (close(descriptor) == -1 && !error)
+    error = ERROR_CGROUP_VERIFY;
+  return error;
+}
+
+/** Open every existing component before a final cgroup name. */
+static struct dp_fd_result open_parent(int root, const char *path,
+                                       char name[NAME_MAX + 1]) {
+  struct dp_fd_result current = {root, ERROR_NONE};
+  const char *cursor = path;
+
+  while (!path_complete(cursor)) {
+    char component[NAME_MAX + 1];
+    struct dp_fd_result next;
+
+    current.error = next_component(&cursor, component);
+    if (current.error) {
+      if (current.descriptor != root)
+        close(current.descriptor);
+      return current;
+    }
+    if (path_complete(cursor)) {
+      memcpy(name, component, strlen(component) + 1);
+      return current;
+    }
+    next.descriptor = openat(current.descriptor, component,
+                             O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    next.error = next.descriptor == -1 ? ERROR_CGROUP_REMOVE : ERROR_NONE;
+    if (current.descriptor != root)
+      close(current.descriptor);
+    if (next.error)
+      return next;
+    current = next;
+  }
+  current.error = ERROR_CGROUP_CONFIG;
+  return current;
+}
+
+enum error_code dp_cgroup_remove(const char *root, const char *path) {
+  struct dp_fd_result hierarchy;
+  struct dp_fd_result parent;
+  enum error_code error = ERROR_NONE;
+  char name[NAME_MAX + 1];
+
+  if (path == NULL || *path == '\0')
+    return ERROR_INVALID_ARGUMENT;
+  hierarchy = open_cgroup_root(root);
+  if (hierarchy.error)
+    return ERROR_CGROUP_REMOVE;
+  parent = open_parent(hierarchy.descriptor, path, name);
+  if (parent.error) {
+    close(hierarchy.descriptor);
+    return parent.error;
+  }
+  if (unlinkat(parent.descriptor, name, AT_REMOVEDIR) == -1 &&
+      errno != ENOENT)
+    error = ERROR_CGROUP_REMOVE;
+  if (parent.descriptor != hierarchy.descriptor)
+    close(parent.descriptor);
+  if (close(hierarchy.descriptor) == -1 && !error)
+    error = ERROR_CGROUP_REMOVE;
+  return error;
+}
+
+void dp_cgroup_close(struct dp_cgroup cgroup) {
+  if (cgroup.directory >= 0)
+    close(cgroup.directory);
+}

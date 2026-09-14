@@ -18,6 +18,7 @@ struct container_state {
   char id[CONTAINER_STATE_TEXT_MAX];
   char bundle[CONTAINER_STATE_TEXT_MAX];
   struct process_identity process;
+  struct cgroup_identity cgroup;
   int execution_channel;
   enum container_status status;
 };
@@ -53,6 +54,7 @@ void close_state(struct state_session *session);
 enum error_code init_state(struct container_state *state,
                            const char *container_id, const char *bundle,
                            struct process_identity process,
+                           struct cgroup_identity cgroup,
                            int execution_channel);
 
 #endif /* YAOCI_STATE_H */

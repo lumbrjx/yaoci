@@ -131,7 +131,8 @@ static void test_start_keeps_failed_execution_out_of_running_state(void)
     created = create_process(request);
     assert(created.error == ERROR_NONE);
     assert(init_state(&state, start.container_id, "/tmp/bundle",
-                      created.process, created.execution_channel) ==
+                      created.process, created.cgroup,
+                      created.execution_channel) ==
            ERROR_NONE);
     assert(add_state(global.root, &state) == ERROR_NONE);
     assert(cmd_start(&global, &start) == 125);

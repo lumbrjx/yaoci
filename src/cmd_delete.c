@@ -1,3 +1,4 @@
+#include "cgroup.h"
 #include "cmd_support.h"
 #include "state.h"
 #include "yaoci/process.h"
@@ -14,6 +15,8 @@ int cmd_delete(const struct global_options *global,
     error = ERROR_CONTAINER_RUNNING;
   if (!error && session.state.status != CONTAINER_STOPPED)
     error = terminate_process(session.state.process);
+  if (!error)
+    error = remove_cgroup(session.state.cgroup);
   if (!error)
     error = delete_state(&session);
   close_state(&session);

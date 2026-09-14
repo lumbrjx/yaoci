@@ -102,6 +102,13 @@ struct dp_store {
   enum error_code error;
 };
 
+/** Open cgroup directory and whether this operation created it. */
+struct dp_cgroup {
+  int directory;
+  bool created;
+  enum error_code error;
+};
+
 #define DP_SOCKET_PATH_MAX 108
 #define DP_DESCRIPTOR_NAME_MAX 255
 
@@ -252,6 +259,18 @@ enum error_code dp_store_remove(struct dp_store store, const char *name);
 
 /** Release a locked store and its directory descriptors. */
 void dp_store_close(struct dp_store store);
+
+/** Create or open a cgroup-v2 path below a trusted hierarchy root. */
+struct dp_cgroup dp_cgroup_prepare(const char *root, const char *path);
+
+/** Move a process into a prepared cgroup and verify its membership. */
+enum error_code dp_cgroup_join(struct dp_cgroup cgroup, pid_t process);
+
+/** Remove an empty cgroup path below a trusted hierarchy root. */
+enum error_code dp_cgroup_remove(const char *root, const char *path);
+
+/** Release the descriptor owned by a prepared cgroup. */
+void dp_cgroup_close(struct dp_cgroup cgroup);
 
 /** Make descriptors 0, 1, and 2 safe to inherit across execution. */
 enum error_code dp_prepare_standard_io(void);

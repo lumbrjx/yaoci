@@ -28,6 +28,15 @@ static const char *status_name(enum container_status status) {
   return NULL;
 }
 
+/** Convert a cgroup manager to its persisted spelling. */
+static const char *cgroup_manager_name(enum cgroup_manager manager) {
+  if (manager == CGROUP_MANAGER_FILESYSTEM)
+    return "filesystem";
+  if (manager == CGROUP_MANAGER_SYSTEMD)
+    return "systemd";
+  return NULL;
+}
+
 /** Parse a persisted lifecycle status. */
 static enum error_code parse_status(const char *name,
                                     enum container_status *status) {
@@ -66,6 +75,22 @@ struct state_encoding encode_state(const struct container_state *state) {
   if (state->bundle[0] != '\0')
     json_object_object_add(result.json, "bundle",
                            json_object_new_string(state->bundle));
+  if (state->cgroup.path[0] != '\0') {
+    const char *manager = cgroup_manager_name(state->cgroup.manager);
+
+    if (manager == NULL) {
+      json_object_put(result.json);
+      result.json = NULL;
+      result.error = ERROR_STATE_INVALID;
+      return result;
+    }
+    json_object_object_add(result.json, "cgroupPath",
+                           json_object_new_string(state->cgroup.path));
+    json_object_object_add(result.json, "cgroupManager",
+                           json_object_new_string(manager));
+    json_object_object_add(result.json, "cgroupOwned",
+                           json_object_new_boolean(state->cgroup.owned));
+  }
   return result;
 }
 
@@ -126,6 +151,39 @@ static enum error_code decode_bundle(json_object *json,
                    json_object_get_string(value));
 }
 
+/** Decode optional cgroup ownership used by DELETE and later KILL --all. */
+static enum error_code decode_cgroup(json_object *json,
+                                     struct container_state *state) {
+  json_object *path;
+  json_object *manager;
+  json_object *owned;
+  const char *manager_name;
+  enum error_code error;
+
+  if (!json_object_object_get_ex(json, "cgroupPath", &path))
+    return ERROR_NONE;
+  if (!json_object_is_type(path, json_type_string) ||
+      json_object_get_string(path)[0] == '\0' ||
+      !json_object_object_get_ex(json, "cgroupManager", &manager) ||
+      !json_object_is_type(manager, json_type_string) ||
+      !json_object_object_get_ex(json, "cgroupOwned", &owned) ||
+      !json_object_is_type(owned, json_type_boolean))
+    return ERROR_STATE_INVALID;
+  error = copy_text(state->cgroup.path, sizeof(state->cgroup.path),
+                    json_object_get_string(path));
+  if (error)
+    return error;
+  manager_name = json_object_get_string(manager);
+  if (strcmp(manager_name, "filesystem") == 0)
+    state->cgroup.manager = CGROUP_MANAGER_FILESYSTEM;
+  else if (strcmp(manager_name, "systemd") == 0)
+    state->cgroup.manager = CGROUP_MANAGER_SYSTEMD;
+  else
+    return ERROR_STATE_INVALID;
+  state->cgroup.owned = json_object_get_boolean(owned);
+  return ERROR_NONE;
+}
+
 enum error_code decode_state(json_object *json, const char *container_id,
                              struct container_state *state) {
   enum error_code error;
@@ -137,5 +195,7 @@ enum error_code decode_state(json_object *json, const char *container_id,
     error = decode_process(json, state);
   if (!error)
     error = decode_bundle(json, state);
+  if (!error)
+    error = decode_cgroup(json, state);
   return error;
 }

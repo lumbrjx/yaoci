@@ -448,19 +448,26 @@ static void test_container_state_round_trip(void)
     char temporary_root[] = "/tmp/yaoci-state.XXXXXX";
     struct dp_process_info observed = dp_inspect_process(getpid());
     struct process_identity process = {getpid(), observed.started_at};
+    struct cgroup_identity cgroup = {
+        .path = "yaoci/test-container",
+        .manager = CGROUP_MANAGER_FILESYSTEM,
+        .owned = true};
     struct container_state written;
     struct state_session session;
 
     assert(observed.error == ERROR_NONE);
     assert(mkdtemp(temporary_root) != NULL);
-    assert(init_state(&written, "test-container", "/tmp/bundle", process, 7) ==
-           ERROR_NONE);
+    assert(init_state(&written, "test-container", "/tmp/bundle", process,
+                      cgroup, 7) == ERROR_NONE);
     assert(add_state(temporary_root, &written) == ERROR_NONE);
     session = open_state(temporary_root, "test-container");
     assert(session.error == ERROR_NONE);
     assert(session.state.status == CONTAINER_CREATED);
     assert(session.state.process.id == getpid());
     assert(session.state.execution_channel == 7);
+    assert(strcmp(session.state.cgroup.path, "yaoci/test-container") == 0);
+    assert(session.state.cgroup.manager == CGROUP_MANAGER_FILESYSTEM);
+    assert(session.state.cgroup.owned);
     assert(mark_state_running(&session) == ERROR_NONE);
     assert(session.state.status == CONTAINER_RUNNING);
     assert(mark_state_stopped(&session) == ERROR_NONE);
@@ -535,7 +542,8 @@ static struct container_state current_process_state(const char *id)
     struct container_state state;
 
     assert(observed.error == ERROR_NONE);
-    assert(init_state(&state, id, "/tmp/bundle", process, 7) == ERROR_NONE);
+    assert(init_state(&state, id, "/tmp/bundle", process,
+                      (struct cgroup_identity){0}, 7) == ERROR_NONE);
     return state;
 }
 

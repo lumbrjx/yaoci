@@ -1,3 +1,5 @@
+#include "cgroup.h"
+#include "process_kernel.h"
 #include "process_resources.h"
 #include "process_spawn.h"
 #include "yaoci/dp.h"
@@ -20,25 +22,66 @@ static enum error_code validate_request(struct process_request request) {
   return dp_validate_inherited_fds(request.preserve_fds);
 }
 
+/** Remove an unpublished cgroup while preserving the creation failure. */
+static void discard_cgroup(struct cgroup_handle *cgroup) {
+  struct cgroup_identity identity = cgroup->identity;
+
+  close_cgroup(cgroup);
+  remove_cgroup(identity);
+}
+
+/** Join a confirmed child or roll it and its cgroup back on failure. */
+static struct process_result finish_cgroup(struct process_result result,
+                                           struct cgroup_handle *cgroup) {
+  enum error_code error;
+
+  if (result.error) {
+    discard_cgroup(cgroup);
+    return result;
+  }
+  error = join_cgroup(cgroup, result.process.id);
+  close_cgroup(cgroup);
+  if (!error) {
+    result.cgroup = cgroup->identity;
+    return result;
+  }
+  terminate_child_process(result.process.id);
+  dp_close_terminal(result.terminal_master);
+  remove_cgroup(cgroup->identity);
+  result.terminal_master = -1;
+  result.error = error;
+  return result;
+}
+
 struct process_result create_process(struct process_request request) {
   struct process_result result = {
       .terminal_master = -1, .execution_channel = -1};
   struct creation_files files;
   struct child_handoff handoff;
+  struct cgroup_handle cgroup;
   char child_stack[1024U * 1024U];
 
   result.error = validate_request(request);
   if (result.error)
     return result;
+  cgroup = prepare_cgroup(request.cgroup);
+  if (cgroup.error) {
+    result.error = cgroup.error;
+    return result;
+  }
   files = open_creation_files(request.rootfs, request.settings.terminal);
-  if (files.error)
+  if (files.error) {
+    discard_cgroup(&cgroup);
     return (struct process_result){.terminal_master = -1,
                                    .execution_channel = -1,
                                    .error = files.error};
+  }
   handoff = spawn_process(request, files, child_stack, sizeof(child_stack));
-  if (handoff.error)
+  if (handoff.error) {
+    discard_cgroup(&cgroup);
     return (struct process_result){.terminal_master = -1,
                                    .execution_channel = -1,
                                    .error = handoff.error};
-  return confirm_process(handoff);
+  }
+  return finish_cgroup(confirm_process(handoff), &cgroup);
 }

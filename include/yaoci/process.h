@@ -9,6 +9,7 @@
 #include "yaoci/errors.h"
 
 #define PROCESS_MOUNT_MAX 64
+#define PROCESS_CGROUP_PATH_MAX 4095
 
 /** User and groups assigned to a process before it executes. */
 struct user_settings {
@@ -38,6 +39,13 @@ enum cgroup_manager {
 struct cgroup_settings {
   const char *path;
   enum cgroup_manager manager;
+};
+
+/** Durable identity of a cgroup owned by the runtime. */
+struct cgroup_identity {
+  char path[PROCESS_CGROUP_PATH_MAX + 1];
+  enum cgroup_manager manager;
+  bool owned;
 };
 
 /** Borrowed settings used to prepare and execute a process. */
@@ -75,6 +83,7 @@ struct process_request {
 /** Process creation outcome returned as one value. */
 struct process_result {
   struct process_identity process;
+  struct cgroup_identity cgroup;
   int terminal_master;
   int execution_channel;
   enum error_code error;
