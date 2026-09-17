@@ -109,6 +109,13 @@ struct dp_cgroup {
   enum error_code error;
 };
 
+/** Result of creating a transient systemd scope for one process. */
+struct dp_systemd_scope {
+  char path[PATH_MAX];
+  bool created;
+  enum error_code error;
+};
+
 #define DP_SOCKET_PATH_MAX 108
 #define DP_DESCRIPTOR_NAME_MAX 255
 
@@ -263,14 +270,28 @@ void dp_store_close(struct dp_store store);
 /** Create or open a cgroup-v2 path below a trusted hierarchy root. */
 struct dp_cgroup dp_cgroup_prepare(const char *root, const char *path);
 
+/** Open an existing cgroup-v2 path below a trusted hierarchy root. */
+struct dp_cgroup dp_cgroup_open(const char *root, const char *path);
+
 /** Move a process into a prepared cgroup and verify its membership. */
 enum error_code dp_cgroup_join(struct dp_cgroup cgroup, pid_t process);
+
+/** Verify that a process belongs to an open cgroup. */
+enum error_code dp_cgroup_has_process(struct dp_cgroup cgroup, pid_t process);
 
 /** Remove an empty cgroup path below a trusted hierarchy root. */
 enum error_code dp_cgroup_remove(const char *root, const char *path);
 
 /** Release the descriptor owned by a prepared cgroup. */
 void dp_cgroup_close(struct dp_cgroup cgroup);
+
+/** Create a delegated transient scope and resolve its cgroup-v2 path. */
+struct dp_systemd_scope dp_systemd_scope_start(const char *unit,
+                                               const char *slice,
+                                               pid_t process);
+
+/** Stop and collect a transient scope previously created by YAOCI. */
+enum error_code dp_systemd_scope_stop(const char *unit);
 
 /** Make descriptors 0, 1, and 2 safe to inherit across execution. */
 enum error_code dp_prepare_standard_io(void);

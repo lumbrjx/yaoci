@@ -10,6 +10,7 @@
 
 #define PROCESS_MOUNT_MAX 64
 #define PROCESS_CGROUP_PATH_MAX 4095
+#define PROCESS_CGROUP_UNIT_MAX 255
 
 /** User and groups assigned to a process before it executes. */
 struct user_settings {
@@ -44,6 +45,7 @@ struct cgroup_settings {
 /** Durable identity of a cgroup owned by the runtime. */
 struct cgroup_identity {
   char path[PROCESS_CGROUP_PATH_MAX + 1];
+  char unit[PROCESS_CGROUP_UNIT_MAX + 1];
   enum cgroup_manager manager;
   bool owned;
 };

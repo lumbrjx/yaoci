@@ -123,6 +123,45 @@ struct dp_cgroup dp_cgroup_prepare(const char *root, const char *path) {
   return result;
 }
 
+struct dp_cgroup dp_cgroup_open(const char *root, const char *path) {
+  struct dp_cgroup result = {.directory = -1};
+  struct dp_fd_result current;
+  const char *cursor = path;
+  char component[NAME_MAX + 1];
+
+  if (path == NULL || *path == '\0' || path_complete(path)) {
+    result.error = ERROR_CGROUP_CONFIG;
+    return result;
+  }
+  current = open_cgroup_root(root);
+  if (current.error) {
+    result.error = current.error;
+    return result;
+  }
+  while (!path_complete(cursor)) {
+    struct dp_fd_result next;
+
+    result.error = next_component(&cursor, component);
+    if (result.error)
+      break;
+    next.descriptor = openat(current.descriptor, component,
+                             O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    next.error = next.descriptor == -1 ? ERROR_CGROUP_CREATE : ERROR_NONE;
+    close(current.descriptor);
+    if (next.error) {
+      result.error = next.error;
+      return result;
+    }
+    current = next;
+  }
+  if (result.error) {
+    close(current.descriptor);
+    return result;
+  }
+  result.directory = current.descriptor;
+  return result;
+}
+
 /** Return whether one cgroup.procs stream contains the requested PID. */
 static bool contains_process(int descriptor, pid_t process,
                              enum error_code *error) {
@@ -191,6 +230,15 @@ enum error_code dp_cgroup_join(struct dp_cgroup cgroup, pid_t process) {
     error = ERROR_CGROUP_JOIN;
   if (error)
     return error;
+  return dp_cgroup_has_process(cgroup, process);
+}
+
+enum error_code dp_cgroup_has_process(struct dp_cgroup cgroup, pid_t process) {
+  enum error_code error = ERROR_NONE;
+  int descriptor;
+
+  if (cgroup.directory < 0 || process <= 0)
+    return ERROR_INVALID_ARGUMENT;
   descriptor = openat(cgroup.directory, CGROUP_PROCESSES,
                       O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
   if (descriptor == -1)

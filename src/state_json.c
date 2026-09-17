@@ -90,6 +90,9 @@ struct state_encoding encode_state(const struct container_state *state) {
                            json_object_new_string(manager));
     json_object_object_add(result.json, "cgroupOwned",
                            json_object_new_boolean(state->cgroup.owned));
+    if (state->cgroup.unit[0] != '\0')
+      json_object_object_add(result.json, "cgroupUnit",
+                             json_object_new_string(state->cgroup.unit));
   }
   return result;
 }
@@ -181,6 +184,16 @@ static enum error_code decode_cgroup(json_object *json,
   else
     return ERROR_STATE_INVALID;
   state->cgroup.owned = json_object_get_boolean(owned);
+  if (state->cgroup.manager == CGROUP_MANAGER_SYSTEMD) {
+    json_object *unit;
+
+    if (!json_object_object_get_ex(json, "cgroupUnit", &unit) ||
+        !json_object_is_type(unit, json_type_string) ||
+        json_object_get_string(unit)[0] == '\0')
+      return ERROR_STATE_INVALID;
+    return copy_text(state->cgroup.unit, sizeof(state->cgroup.unit),
+                     json_object_get_string(unit));
+  }
   return ERROR_NONE;
 }
 

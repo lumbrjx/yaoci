@@ -5,6 +5,60 @@
 
 #define CGROUP_ROOT "/sys/fs/cgroup"
 
+/** Return whether text is safe inside a systemd unit name. */
+static bool valid_unit_field(const char *text, size_t length) {
+  size_t index;
+
+  if (length == 0)
+    return false;
+  for (index = 0; index < length; index++) {
+    char character = text[index];
+
+    if (!(character >= 'a' && character <= 'z') &&
+        !(character >= 'A' && character <= 'Z') &&
+        !(character >= '0' && character <= '9') && character != '_' &&
+        character != '-' && character != '.')
+      return false;
+  }
+  return true;
+}
+
+/** Parse slice:prefix:name into the scope identity systemd expects. */
+static enum error_code set_systemd_identity(struct cgroup_handle *handle,
+                                            const char *path) {
+  const char *first = strchr(path, ':');
+  const char *second = first != NULL ? strchr(first + 1, ':') : NULL;
+  size_t slice_length;
+  size_t prefix_length;
+  size_t name_length;
+  int length;
+
+  if (first == NULL || second == NULL || strchr(second + 1, ':') != NULL)
+    return ERROR_CGROUP_CONFIG;
+  slice_length = (size_t)(first - path);
+  prefix_length = (size_t)(second - first - 1);
+  name_length = strlen(second + 1);
+  if ((slice_length != 0 && !valid_unit_field(path, slice_length)) ||
+      !valid_unit_field(first + 1, prefix_length) ||
+      !valid_unit_field(second + 1, name_length))
+    return ERROR_CGROUP_CONFIG;
+  if (slice_length == 0)
+    memcpy(handle->slice, "system.slice", sizeof("system.slice"));
+  else {
+    if (slice_length >= sizeof(handle->slice) || slice_length < 6 ||
+        memcmp(first - 6, ".slice", 6) != 0)
+      return ERROR_CGROUP_CONFIG;
+    memcpy(handle->slice, path, slice_length);
+    handle->slice[slice_length] = '\0';
+  }
+  length = snprintf(handle->identity.unit, sizeof(handle->identity.unit),
+                    "%.*s-%s.scope", (int)prefix_length, first + 1,
+                    second + 1);
+  return length < 0 || (size_t)length >= sizeof(handle->identity.unit)
+             ? ERROR_CGROUP_CONFIG
+             : ERROR_NONE;
+}
+
 /** Copy a cgroup path into its durable normalized representation. */
 static enum error_code set_cgroup_path(struct cgroup_identity *identity,
                                        const char *path) {
@@ -29,7 +83,7 @@ struct cgroup_handle prepare_cgroup(struct cgroup_settings settings) {
   if (settings.path == NULL)
     return handle;
   if (settings.manager == CGROUP_MANAGER_SYSTEMD) {
-    handle.error = ERROR_CGROUP_UNSUPPORTED;
+    handle.error = set_systemd_identity(&handle, settings.path);
     return handle;
   }
   handle.error = set_cgroup_path(&handle.identity, settings.path);
@@ -42,10 +96,25 @@ struct cgroup_handle prepare_cgroup(struct cgroup_settings settings) {
 }
 
 enum error_code join_cgroup(struct cgroup_handle *handle, pid_t process) {
+  struct dp_systemd_scope scope;
+
   if (handle == NULL)
     return ERROR_INVALID_ARGUMENT;
-  if (handle->identity.path[0] == '\0')
+  if (handle->identity.path[0] == '\0' && handle->identity.unit[0] == '\0')
     return ERROR_NONE;
+  if (handle->identity.manager == CGROUP_MANAGER_SYSTEMD) {
+    scope = dp_systemd_scope_start(handle->identity.unit, handle->slice, process);
+    handle->identity.owned = scope.created;
+    if (scope.error)
+      return scope.error;
+    if (strlen(scope.path) >= sizeof(handle->identity.path))
+      return ERROR_CGROUP_VERIFY;
+    memcpy(handle->identity.path, scope.path, strlen(scope.path) + 1);
+    handle->storage = dp_cgroup_open(CGROUP_ROOT, handle->identity.path);
+    if (handle->storage.error)
+      return ERROR_CGROUP_VERIFY;
+    return dp_cgroup_has_process(handle->storage, process);
+  }
   return dp_cgroup_join(handle->storage, process);
 }
 
@@ -57,9 +126,12 @@ void close_cgroup(struct cgroup_handle *handle) {
 }
 
 enum error_code remove_cgroup(struct cgroup_identity cgroup) {
-  if (!cgroup.owned || cgroup.path[0] == '\0')
+  if (!cgroup.owned)
     return ERROR_NONE;
-  if (cgroup.manager != CGROUP_MANAGER_FILESYSTEM)
-    return ERROR_CGROUP_UNSUPPORTED;
+  if (cgroup.manager == CGROUP_MANAGER_SYSTEMD)
+    return cgroup.unit[0] == '\0' ? ERROR_CGROUP_CONFIG
+                                  : dp_systemd_scope_stop(cgroup.unit);
+  if (cgroup.path[0] == '\0')
+    return ERROR_CGROUP_CONFIG;
   return dp_cgroup_remove(CGROUP_ROOT, cgroup.path);
 }

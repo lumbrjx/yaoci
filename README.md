@@ -9,7 +9,9 @@ implementation will grow under src/ and its public interfaces under include/.
 
 Install [libocispec](https://github.com/containers/libocispec) first. yaoci
 uses its generated OCI-spec parser to load bundle `config.json` files; the
-library must be available as the `ocispec` pkg-config package.
+library must be available as the `ocispec` pkg-config package. The systemd
+development package must also provide the `libsystemd` pkg-config package for
+the native transient-scope cgroup backend.
 
 ```sh
 git clone https://github.com/containers/libocispec.git

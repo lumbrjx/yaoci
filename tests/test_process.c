@@ -51,19 +51,19 @@ static void test_process_operations_complete_the_lifecycle(void)
     assert(terminate_process(created.process) == ERROR_NONE);
 }
 
-/** Reject configured systemd cgroups until their manager is implemented. */
-static void test_process_rejects_unsupported_cgroup_manager(void)
+/** Reject a malformed systemd scope before creating a child process. */
+static void test_process_rejects_invalid_systemd_scope(void)
 {
     char *arguments[] = {"/not-started", NULL};
     struct process_settings settings = {
         .arguments = arguments, .directory = "/"};
     struct process_request request = {
         .settings = settings,
-        .cgroup = {.path = "system.slice:yaoci:test",
+        .cgroup = {.path = "system.slice/yaoci/test",
                    .manager = CGROUP_MANAGER_SYSTEMD},
         .rootfs = "/"};
 
-    assert(create_process(request).error == ERROR_CGROUP_UNSUPPORTED);
+    assert(create_process(request).error == ERROR_CGROUP_CONFIG);
 }
 
 static void test_process_enters_rootfs(void)
@@ -524,7 +524,7 @@ static void test_process_reports_mount_failure_context(void)
 void test_process_suite(void)
 {
     test_process_operations_complete_the_lifecycle();
-    test_process_rejects_unsupported_cgroup_manager();
+    test_process_rejects_invalid_systemd_scope();
     test_process_enters_rootfs();
     test_missing_process_directory_is_reported();
     test_process_applies_directory_and_environment();

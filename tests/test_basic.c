@@ -450,7 +450,8 @@ static void test_container_state_round_trip(void)
     struct process_identity process = {getpid(), observed.started_at};
     struct cgroup_identity cgroup = {
         .path = "yaoci/test-container",
-        .manager = CGROUP_MANAGER_FILESYSTEM,
+        .unit = "yaoci-test-container.scope",
+        .manager = CGROUP_MANAGER_SYSTEMD,
         .owned = true};
     struct container_state written;
     struct state_session session;
@@ -466,8 +467,10 @@ static void test_container_state_round_trip(void)
     assert(session.state.process.id == getpid());
     assert(session.state.execution_channel == 7);
     assert(strcmp(session.state.cgroup.path, "yaoci/test-container") == 0);
-    assert(session.state.cgroup.manager == CGROUP_MANAGER_FILESYSTEM);
+    assert(session.state.cgroup.manager == CGROUP_MANAGER_SYSTEMD);
     assert(session.state.cgroup.owned);
+    assert(strcmp(session.state.cgroup.unit,
+                  "yaoci-test-container.scope") == 0);
     assert(mark_state_running(&session) == ERROR_NONE);
     assert(session.state.status == CONTAINER_RUNNING);
     assert(mark_state_stopped(&session) == ERROR_NONE);

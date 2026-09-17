@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "cgroup.h"
 #include "tests.h"
 #include "yaoci/dp.h"
 
@@ -77,7 +78,32 @@ static void test_cgroup_rejects_unsafe_paths(void) {
   assert(rmdir(temporary_root) == 0);
 }
 
+/** Convert OCI's systemd path into a slice and transient scope name. */
+static void test_systemd_scope_identity(void) {
+  struct cgroup_handle handle = prepare_cgroup((struct cgroup_settings){
+      .path = "system.slice:docker:container123",
+      .manager = CGROUP_MANAGER_SYSTEMD});
+
+  assert(handle.error == ERROR_NONE);
+  assert(strcmp(handle.slice, "system.slice") == 0);
+  assert(strcmp(handle.identity.unit, "docker-container123.scope") == 0);
+  assert(handle.identity.path[0] == '\0');
+  assert(!handle.identity.owned);
+
+  handle = prepare_cgroup((struct cgroup_settings){
+      .path = ":yaoci:container", .manager = CGROUP_MANAGER_SYSTEMD});
+  assert(handle.error == ERROR_NONE);
+  assert(strcmp(handle.slice, "system.slice") == 0);
+  assert(strcmp(handle.identity.unit, "yaoci-container.scope") == 0);
+
+  handle = prepare_cgroup((struct cgroup_settings){
+      .path = "system.slice:bad/prefix:container",
+      .manager = CGROUP_MANAGER_SYSTEMD});
+  assert(handle.error == ERROR_CGROUP_CONFIG);
+}
+
 void test_cgroup_suite(void) {
   test_filesystem_cgroup_lifecycle();
   test_cgroup_rejects_unsafe_paths();
+  test_systemd_scope_identity();
 }

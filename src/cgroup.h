@@ -8,10 +8,11 @@
 struct cgroup_handle {
   struct cgroup_identity identity;
   struct dp_cgroup storage;
+  char slice[PROCESS_CGROUP_UNIT_MAX + 1];
   enum error_code error;
 };
 
-/** Prepare the configured filesystem-managed cgroup. */
+/** Prepare the configured cgroup backend without publishing container state. */
 struct cgroup_handle prepare_cgroup(struct cgroup_settings settings);
 
 /** Place a process in its prepared cgroup and verify membership. */

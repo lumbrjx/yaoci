@@ -67,8 +67,8 @@ const char *error_message(enum error_code code) {
     return "cannot create requested namespace";
   case ERROR_CGROUP_CONFIG:
     return "invalid cgroup configuration";
-  case ERROR_CGROUP_UNSUPPORTED:
-    return "requested cgroup manager is not supported yet";
+  case ERROR_CGROUP_MANAGER:
+    return "cannot communicate with cgroup manager";
   case ERROR_CGROUP_CREATE:
     return "cannot prepare container cgroup";
   case ERROR_CGROUP_JOIN:
