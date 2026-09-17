@@ -39,6 +39,8 @@ static void test_command_parsing(void)
     char *start_argv[] = {"yaoci", "start", "id"};
     char *state_argv[] = {"yaoci", "state", "id"};
     char *kill_argv[] = {"yaoci", "kill", "id", "TERM"};
+    char *kill_all_argv[] = {"yaoci", "kill", "--all", "id", "TERM"};
+    char *kill_all_short_argv[] = {"yaoci", "kill", "id", "-a", "KILL"};
     char *delete_argv[] = {"yaoci", "delete", "--force", "id"};
     char *docker_create_argv[] = {
         "yaoci", "--root", "/run/containerd/runc/moby", "--log",
@@ -105,6 +107,12 @@ static void test_command_parsing(void)
     assert(parse_command_line(4, kill_argv, &request, &error) == 0);
     assert(request.command == COMMAND_KILL);
     assert(strcmp(request.options.kill.signal, "TERM") == 0);
+    assert(!request.options.kill.all);
+    assert(parse_command_line(5, kill_all_argv, &request, &error) == 0);
+    assert(request.options.kill.all);
+    assert(strcmp(request.options.kill.container_id, "id") == 0);
+    assert(parse_command_line(5, kill_all_short_argv, &request, &error) == 0);
+    assert(request.options.kill.all);
 
     assert(parse_command_line(4, delete_argv, &request, &error) == 0);
     assert(request.command == COMMAND_DELETE);

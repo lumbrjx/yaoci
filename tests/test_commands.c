@@ -33,7 +33,8 @@ static void test_commands_complete_the_container_lifecycle(void)
     struct create_options create = {
         .bundle = "tests/fixtures/sleep", .container_id = "command-test"};
     struct start_options start = {"command-test"};
-    struct kill_options kill = {"command-test", "TERM"};
+    struct kill_options kill = {.container_id = "command-test",
+                                .signal = "TERM"};
     struct delete_options delete = {"command-test", false};
     struct dp_socket_result listener;
     struct dp_socket_result connection;

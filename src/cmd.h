@@ -44,6 +44,7 @@ struct state_options {
 struct kill_options {
   const char *container_id;
   const char *signal;
+  bool all;
 };
 
 struct delete_options {

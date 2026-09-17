@@ -4,6 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "cgroup.h"
 #include "process_kernel.h"
 #include "yaoci/dp.h"
 #include "yaoci/process.h"
@@ -88,6 +89,24 @@ enum error_code signal_process(struct process_identity process,
   if (check.status == PROCESS_GONE)
     return ERROR_PROCESS_NOT_FOUND;
   return dp_signal(process.id, number);
+}
+
+enum error_code signal_processes(struct process_identity process,
+                                 struct cgroup_identity cgroup,
+                                 const char *signal_name) {
+  struct process_check check;
+  enum error_code error;
+  int number;
+
+  error = signal_number(signal_name, &number);
+  if (error)
+    return error;
+  check = check_process(process);
+  if (check.error)
+    return check.error;
+  if (check.status == PROCESS_GONE)
+    return ERROR_PROCESS_NOT_FOUND;
+  return signal_cgroup(cgroup, number);
 }
 
 enum error_code terminate_process(struct process_identity process) {

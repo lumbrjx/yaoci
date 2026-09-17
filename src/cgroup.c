@@ -135,3 +135,12 @@ enum error_code remove_cgroup(struct cgroup_identity cgroup) {
     return ERROR_CGROUP_CONFIG;
   return dp_cgroup_remove(CGROUP_ROOT, cgroup.path);
 }
+
+enum error_code signal_cgroup(struct cgroup_identity cgroup, int signal) {
+  if (!cgroup.owned || cgroup.path[0] == '\0')
+    return ERROR_CGROUP_NOT_OWNED;
+  if (cgroup.manager != CGROUP_MANAGER_FILESYSTEM &&
+      cgroup.manager != CGROUP_MANAGER_SYSTEMD)
+    return ERROR_CGROUP_MANAGER;
+  return dp_cgroup_signal_tree(CGROUP_ROOT, cgroup.path, signal);
+}

@@ -2,10 +2,12 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "cgroup.h"
@@ -18,6 +20,106 @@ static void create_control_file(const char *path) {
 
   assert(descriptor >= 0);
   assert(close(descriptor) == 0);
+}
+
+/** Record a test child as a direct member of one fake cgroup. */
+static void write_process_file(const char *path, pid_t process) {
+  char text[32];
+  int descriptor;
+  int length = snprintf(text, sizeof(text), "%ld\n", (long)process);
+
+  assert(length > 0 && (size_t)length < sizeof(text));
+  descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+  assert(descriptor >= 0);
+  assert(write(descriptor, text, (size_t)length) == length);
+  assert(close(descriptor) == 0);
+}
+
+/** Verify --all's data plane reaches direct and nested cgroup members. */
+static void test_cgroup_signal_tree(void) {
+  char root[] = "/tmp/yaoci-cgroup-signal.XXXXXX";
+  char controllers[PATH_MAX];
+  char group[PATH_MAX];
+  char nested[PATH_MAX];
+  char processes[PATH_MAX];
+  char child_processes[PATH_MAX];
+  pid_t direct;
+  pid_t descendant;
+  int status;
+  enum error_code error;
+
+  assert(signal_cgroup((struct cgroup_identity){0}, SIGKILL) ==
+         ERROR_CGROUP_NOT_OWNED);
+
+  assert(mkdtemp(root) != NULL);
+  assert(snprintf(controllers, sizeof(controllers), "%s/cgroup.controllers",
+                  root) > 0);
+  assert(snprintf(group, sizeof(group), "%s/container", root) > 0);
+  assert(snprintf(nested, sizeof(nested), "%s/child", group) > 0);
+  assert(snprintf(processes, sizeof(processes), "%s/cgroup.procs", group) > 0);
+  assert(snprintf(child_processes, sizeof(child_processes),
+                  "%s/cgroup.procs", nested) > 0);
+  create_control_file(controllers);
+  assert(mkdir(group, 0700) == 0);
+  assert(mkdir(nested, 0700) == 0);
+  direct = fork();
+  assert(direct >= 0);
+  if (direct == 0) {
+    for (;;)
+      pause();
+  }
+  descendant = fork();
+  assert(descendant >= 0);
+  if (descendant == 0) {
+    for (;;)
+      pause();
+  }
+  write_process_file(processes, direct);
+  write_process_file(child_processes, descendant);
+  error = dp_cgroup_signal_tree(root, "container", SIGTERM);
+  if (error) {
+    kill(direct, SIGKILL);
+    kill(descendant, SIGKILL);
+  }
+  assert(waitpid(direct, &status, 0) == direct);
+  assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM);
+  assert(waitpid(descendant, &status, 0) == descendant);
+  assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM);
+  assert(error == ERROR_NONE);
+  assert(unlink(child_processes) == 0);
+  assert(unlink(processes) == 0);
+  assert(rmdir(nested) == 0);
+  assert(rmdir(group) == 0);
+  assert(unlink(controllers) == 0);
+  assert(rmdir(root) == 0);
+}
+
+/** Prefer cgroup.kill for atomic SIGKILL delivery when available. */
+static void test_cgroup_atomic_kill(void) {
+  char root[] = "/tmp/yaoci-cgroup-kill.XXXXXX";
+  char controllers[PATH_MAX];
+  char group[PATH_MAX];
+  char control[PATH_MAX];
+  char value;
+  int descriptor;
+
+  assert(mkdtemp(root) != NULL);
+  assert(snprintf(controllers, sizeof(controllers), "%s/cgroup.controllers",
+                  root) > 0);
+  assert(snprintf(group, sizeof(group), "%s/container", root) > 0);
+  assert(snprintf(control, sizeof(control), "%s/cgroup.kill", group) > 0);
+  create_control_file(controllers);
+  assert(mkdir(group, 0700) == 0);
+  create_control_file(control);
+  assert(dp_cgroup_signal_tree(root, "container", SIGKILL) == ERROR_NONE);
+  descriptor = open(control, O_RDONLY);
+  assert(descriptor >= 0);
+  assert(read(descriptor, &value, 1) == 1 && value == '1');
+  assert(close(descriptor) == 0);
+  assert(unlink(control) == 0);
+  assert(rmdir(group) == 0);
+  assert(unlink(controllers) == 0);
+  assert(rmdir(root) == 0);
 }
 
 /** Exercise safe prepare, membership, verification, and removal. */
@@ -111,4 +213,6 @@ void test_cgroup_suite(void) {
   test_filesystem_cgroup_lifecycle();
   test_cgroup_rejects_unsafe_paths();
   test_systemd_scope_identity();
+  test_cgroup_signal_tree();
+  test_cgroup_atomic_kill();
 }

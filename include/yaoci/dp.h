@@ -286,6 +286,10 @@ enum error_code dp_cgroup_wait_process(struct dp_cgroup cgroup, pid_t process,
 /** Remove an empty cgroup path below a trusted hierarchy root. */
 enum error_code dp_cgroup_remove(const char *root, const char *path);
 
+/** Signal a subtree via cgroup.kill when available or stable process handles. */
+enum error_code dp_cgroup_signal_tree(const char *root, const char *path,
+                                      int signal);
+
 /** Release the descriptor owned by a prepared cgroup. */
 void dp_cgroup_close(struct dp_cgroup cgroup);
 

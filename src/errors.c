@@ -85,6 +85,10 @@ const char *error_message(enum error_code code) {
     return "container process is absent from its cgroup";
   case ERROR_CGROUP_REMOVE:
     return "cannot remove container cgroup";
+  case ERROR_CGROUP_SIGNAL:
+    return "cannot signal container cgroup processes";
+  case ERROR_CGROUP_NOT_OWNED:
+    return "cannot signal all processes without a runtime-owned cgroup";
   case ERROR_SOCKET_PATH:
     return "invalid Unix socket path";
   case ERROR_SOCKET_CREATE:

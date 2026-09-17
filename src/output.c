@@ -29,7 +29,7 @@ enum error_code print_usage(const char *program) {
                     "container.\n"
                     "  state <container-id>                   Write container "
                     "state as JSON.\n"
-                    "  kill <container-id> <signal>           Send a signal to "
+                    "  kill [--all] <container-id> <signal>   Send a signal to "
                     "a container.\n"
                     "  delete [--force] <container-id>        Delete a stopped "
                     "container.\n"

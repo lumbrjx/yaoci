@@ -24,4 +24,7 @@ void close_cgroup(struct cgroup_handle *handle);
 /** Remove a runtime-owned cgroup after its processes have exited. */
 enum error_code remove_cgroup(struct cgroup_identity cgroup);
 
+/** Signal members of a runtime-owned cgroup and its descendants. */
+enum error_code signal_cgroup(struct cgroup_identity cgroup, int signal);
+
 #endif /* YAOCI_CGROUP_H */

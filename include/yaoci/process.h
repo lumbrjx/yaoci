@@ -109,6 +109,11 @@ enum error_code start_process(struct process_identity process,
 enum error_code signal_process(struct process_identity process,
                                const char *signal_name);
 
+/** Signal every process in an identity-checked container's owned cgroup. */
+enum error_code signal_processes(struct process_identity process,
+                                 struct cgroup_identity cgroup,
+                                 const char *signal_name);
+
 /** Terminate a process if its persisted identity is still current. */
 enum error_code terminate_process(struct process_identity process);
 

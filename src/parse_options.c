@@ -104,12 +104,29 @@ int parse_container_id(int argc, char *argv[], const char **container_id,
 
 int parse_kill_options(int argc, char *argv[], struct kill_options *options,
                        const char **error) {
-  if (argc != 3 || argv[1][0] == '\0' || argv[2][0] == '\0') {
+  static const struct option long_options[] = {
+      {"all", no_argument, NULL, 'a'}, {NULL, 0, NULL, 0}};
+  int option;
+
+  options->all = false;
+  options->container_id = NULL;
+  options->signal = NULL;
+  opterr = 0;
+  optind = 1;
+  while ((option = getopt_long(argc, argv, "a", long_options, NULL)) != -1) {
+    if (option != 'a') {
+      *error = "unknown option";
+      return -1;
+    }
+    options->all = true;
+  }
+  if (argc - optind != 2 || argv[optind][0] == '\0' ||
+      argv[optind + 1][0] == '\0') {
     *error = "expected a container ID and signal";
     return -1;
   }
-  options->container_id = argv[1];
-  options->signal = argv[2];
+  options->container_id = argv[optind];
+  options->signal = argv[optind + 1];
   return 0;
 }
 

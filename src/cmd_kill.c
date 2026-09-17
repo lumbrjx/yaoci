@@ -12,6 +12,9 @@ int cmd_kill(const struct global_options *global,
     return fail_command("kill", error);
   if (session.state.status == CONTAINER_STOPPED)
     error = ERROR_PROCESS_NOT_FOUND;
+  else if (options->all)
+    error = signal_processes(session.state.process, session.state.cgroup,
+                             options->signal);
   else
     error = signal_process(session.state.process, options->signal);
   close_state(&session);
