@@ -279,6 +279,10 @@ enum error_code dp_cgroup_join(struct dp_cgroup cgroup, pid_t process);
 /** Verify that a process belongs to an open cgroup. */
 enum error_code dp_cgroup_has_process(struct dp_cgroup cgroup, pid_t process);
 
+/** Wait briefly for a process to appear in an open cgroup. */
+enum error_code dp_cgroup_wait_process(struct dp_cgroup cgroup, pid_t process,
+                                      unsigned timeout_ms);
+
 /** Remove an empty cgroup path below a trusted hierarchy root. */
 enum error_code dp_cgroup_remove(const char *root, const char *path);
 

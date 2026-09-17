@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "yaoci/dp.h"
@@ -244,10 +245,42 @@ enum error_code dp_cgroup_has_process(struct dp_cgroup cgroup, pid_t process) {
   if (descriptor == -1)
     return ERROR_CGROUP_VERIFY;
   if (!contains_process(descriptor, process, &error) && !error)
-    error = ERROR_CGROUP_VERIFY;
+    error = ERROR_CGROUP_MEMBERSHIP;
   if (close(descriptor) == -1 && !error)
     error = ERROR_CGROUP_VERIFY;
   return error;
+}
+
+/** Return monotonic milliseconds for a bounded membership check. */
+static long long cgroup_now_ms(void) {
+  struct timespec now;
+
+  if (clock_gettime(CLOCK_MONOTONIC, &now) == -1)
+    return -1;
+  return (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+enum error_code dp_cgroup_wait_process(struct dp_cgroup cgroup, pid_t process,
+                                      unsigned timeout_ms) {
+  const struct timespec pause = {.tv_nsec = 10 * 1000 * 1000};
+  long long start = cgroup_now_ms();
+  long long current;
+  enum error_code error;
+
+  if (start < 0)
+    return ERROR_CGROUP_VERIFY;
+  do {
+    error = dp_cgroup_has_process(cgroup, process);
+    if (error != ERROR_CGROUP_MEMBERSHIP)
+      return error;
+    current = cgroup_now_ms();
+    if (current < 0)
+      return ERROR_CGROUP_VERIFY;
+    if (current - start >= timeout_ms)
+      return ERROR_CGROUP_MEMBERSHIP;
+    if (nanosleep(&pause, NULL) == -1 && errno != EINTR)
+      return ERROR_CGROUP_VERIFY;
+  } while (true);
 }
 
 /** Open every existing component before a final cgroup name. */

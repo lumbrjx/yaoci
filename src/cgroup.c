@@ -108,12 +108,12 @@ enum error_code join_cgroup(struct cgroup_handle *handle, pid_t process) {
     if (scope.error)
       return scope.error;
     if (strlen(scope.path) >= sizeof(handle->identity.path))
-      return ERROR_CGROUP_VERIFY;
+      return ERROR_CGROUP_SCOPE_PATH;
     memcpy(handle->identity.path, scope.path, strlen(scope.path) + 1);
     handle->storage = dp_cgroup_open(CGROUP_ROOT, handle->identity.path);
     if (handle->storage.error)
-      return ERROR_CGROUP_VERIFY;
-    return dp_cgroup_has_process(handle->storage, process);
+      return ERROR_CGROUP_OPEN;
+    return dp_cgroup_wait_process(handle->storage, process, 500);
   }
   return dp_cgroup_join(handle->storage, process);
 }

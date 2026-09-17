@@ -71,10 +71,18 @@ const char *error_message(enum error_code code) {
     return "cannot communicate with cgroup manager";
   case ERROR_CGROUP_CREATE:
     return "cannot prepare container cgroup";
+  case ERROR_CGROUP_JOB:
+    return "systemd did not complete the container scope job";
+  case ERROR_CGROUP_SCOPE_PATH:
+    return "systemd did not report the container cgroup path";
+  case ERROR_CGROUP_OPEN:
+    return "cannot open the container cgroup directory";
   case ERROR_CGROUP_JOIN:
     return "cannot place container process in cgroup";
   case ERROR_CGROUP_VERIFY:
     return "cannot verify container cgroup membership";
+  case ERROR_CGROUP_MEMBERSHIP:
+    return "container process is absent from its cgroup";
   case ERROR_CGROUP_REMOVE:
     return "cannot remove container cgroup";
   case ERROR_SOCKET_PATH:

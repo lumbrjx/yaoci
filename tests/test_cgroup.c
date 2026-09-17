@@ -45,8 +45,13 @@ static void test_filesystem_cgroup_lifecycle(void) {
   assert(cgroup.created);
   assert(stat(directory, &metadata) == 0);
   assert(S_ISDIR(metadata.st_mode));
+  assert(dp_cgroup_has_process(cgroup, getpid()) == ERROR_CGROUP_VERIFY);
   create_control_file(processes);
+  assert(dp_cgroup_has_process(cgroup, getpid()) == ERROR_CGROUP_MEMBERSHIP);
+  assert(dp_cgroup_wait_process(cgroup, getpid(), 20) ==
+         ERROR_CGROUP_MEMBERSHIP);
   assert(dp_cgroup_join(cgroup, getpid()) == ERROR_NONE);
+  assert(dp_cgroup_wait_process(cgroup, getpid(), 20) == ERROR_NONE);
   dp_cgroup_close(cgroup);
   existing = dp_cgroup_prepare(temporary_root, "yaoci/container");
   assert(existing.error == ERROR_NONE);
