@@ -7,7 +7,8 @@
 #include "parse_options.h"
 
 enum create_option {
-  CREATE_OPTION_IGNORED = 1,
+  CREATE_OPTION_NO_PIVOT = 1,
+  CREATE_OPTION_NO_NEW_KEYRING,
   CREATE_OPTION_PIDFD_SOCKET,
   CREATE_OPTION_PRESERVE_FDS,
 };
@@ -34,8 +35,8 @@ int parse_create_options(int argc, char *argv[], struct create_options *options,
       {"console-socket", required_argument, NULL, 'c'},
       {"pidfd-socket", required_argument, NULL, CREATE_OPTION_PIDFD_SOCKET},
       {"pid-file", required_argument, NULL, 'p'},
-      {"no-pivot", no_argument, NULL, CREATE_OPTION_IGNORED},
-      {"no-new-keyring", no_argument, NULL, CREATE_OPTION_IGNORED},
+      {"no-pivot", no_argument, NULL, CREATE_OPTION_NO_PIVOT},
+      {"no-new-keyring", no_argument, NULL, CREATE_OPTION_NO_NEW_KEYRING},
       {"preserve-fds", required_argument, NULL,
        CREATE_OPTION_PRESERVE_FDS},
       {NULL, 0, NULL, 0},
@@ -79,7 +80,13 @@ int parse_create_options(int argc, char *argv[], struct create_options *options,
         *error = "--preserve-fds requires a non-negative descriptor count";
         return -1;
       }
-    } else if (option != CREATE_OPTION_IGNORED) {
+    } else if (option == CREATE_OPTION_NO_PIVOT) {
+      *error = "--no-pivot is not supported yet";
+      return -1;
+    } else if (option == CREATE_OPTION_NO_NEW_KEYRING) {
+      *error = "--no-new-keyring is not supported yet";
+      return -1;
+    } else {
       *error = "unknown option";
       return -1;
     }

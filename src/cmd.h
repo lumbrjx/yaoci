@@ -18,9 +18,7 @@ struct global_options {
   const char *root;
   const char *log_path;
   const char *log_format;
-  const char *rootless;
   const char *debug_log_path;
-  bool debug;
   bool systemd_cgroup;
 };
 

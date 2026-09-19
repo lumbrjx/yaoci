@@ -122,6 +122,97 @@ static void test_command_parsing(void)
     assert(request.command == COMMAND_HELP);
 }
 
+/** Match every command ordering observed in Docker's captured calls. */
+static void test_captured_docker_arguments(void)
+{
+    struct command_request request;
+    const char *error = NULL;
+    char *create[] = {"yaoci", "--yaoci-debug-log", "capture", "--root",
+                      "state", "--log", "log", "--log-format", "json",
+                      "--systemd-cgroup", "create", "--bundle", "bundle",
+                      "--pid-file", "pid", "id"};
+    char *start[] = {"yaoci", "--yaoci-debug-log", "capture", "--root",
+                     "state", "--log", "log", "--log-format", "json",
+                     "--systemd-cgroup", "start", "id"};
+    char *state[] = {"yaoci", "--yaoci-debug-log", "capture", "--root",
+                     "state", "state", "id"};
+    char *kill[] = {"yaoci", "--yaoci-debug-log", "capture", "--root",
+                    "state", "--log", "log", "--log-format", "json",
+                    "--systemd-cgroup", "kill", "id", "15"};
+    char *delete[] = {"yaoci", "--yaoci-debug-log", "capture", "--root",
+                      "state", "--log", "log", "--log-format", "json",
+                      "--systemd-cgroup", "delete", "id"};
+    char *forced_delete[] = {"yaoci", "--yaoci-debug-log", "capture",
+                             "--root", "state", "--log", "log",
+                             "--log-format", "json", "delete", "--force",
+                             "id"};
+    char *force_after_id[] = {"yaoci", "delete", "id", "--force"};
+
+    assert(parse_command_line(16, create, &request, &error) == 0);
+    assert(request.command == COMMAND_CREATE);
+    assert(request.global.systemd_cgroup);
+    assert(strcmp(request.global.root, "state") == 0);
+    assert(strcmp(request.options.create.bundle, "bundle") == 0);
+    assert(strcmp(request.options.create.pid_file, "pid") == 0);
+    assert(strcmp(request.options.create.container_id, "id") == 0);
+
+    assert(parse_command_line(12, start, &request, &error) == 0);
+    assert(request.command == COMMAND_START);
+    assert(strcmp(request.options.start.container_id, "id") == 0);
+
+    assert(parse_command_line(7, state, &request, &error) == 0);
+    assert(request.command == COMMAND_STATE);
+    assert(strcmp(request.options.state.container_id, "id") == 0);
+
+    assert(parse_command_line(13, kill, &request, &error) == 0);
+    assert(request.command == COMMAND_KILL);
+    assert(strcmp(request.options.kill.container_id, "id") == 0);
+    assert(strcmp(request.options.kill.signal, "15") == 0);
+
+    assert(parse_command_line(12, delete, &request, &error) == 0);
+    assert(request.command == COMMAND_DELETE);
+    assert(!request.options.delete.force);
+
+    assert(parse_command_line(12, forced_delete, &request, &error) == 0);
+    assert(request.command == COMMAND_DELETE);
+    assert(request.options.delete.force);
+    assert(strcmp(request.options.delete.container_id, "id") == 0);
+    assert(parse_command_line(4, force_after_id, &request, &error) == 0);
+    assert(request.options.delete.force);
+    assert(strcmp(request.options.delete.container_id, "id") == 0);
+}
+
+/** Reject options that currently have no operational effect. */
+static void test_unsupported_options(void)
+{
+    struct command_request request;
+    const char *error = NULL;
+    char *rootless[] = {"yaoci", "--rootless", "true", "create", "id"};
+    char *rootless_equals[] = {"yaoci", "--rootless=true", "create", "id"};
+    char *debug[] = {"yaoci", "--debug", "create", "id"};
+    char *no_pivot[] = {"yaoci", "create", "--no-pivot", "id"};
+    char *no_keyring[] = {"yaoci", "create", "--no-new-keyring", "id"};
+    char *unknown_start[] = {"yaoci", "start", "--unknown", "id"};
+    char *unknown_state[] = {"yaoci", "state", "--unknown", "id"};
+    char *unknown_kill[] = {"yaoci", "kill", "--unknown", "id", "9"};
+    char *unknown_delete[] = {"yaoci", "delete", "--unknown", "id"};
+
+    assert(parse_command_line(5, rootless, &request, &error) == -1);
+    assert(strcmp(error, "--rootless is not supported yet") == 0);
+    assert(parse_command_line(4, rootless_equals, &request, &error) == -1);
+    assert(strcmp(error, "--rootless is not supported yet") == 0);
+    assert(parse_command_line(4, debug, &request, &error) == -1);
+    assert(strcmp(error, "--debug is not supported yet") == 0);
+    assert(parse_command_line(4, no_pivot, &request, &error) == -1);
+    assert(strcmp(error, "--no-pivot is not supported yet") == 0);
+    assert(parse_command_line(4, no_keyring, &request, &error) == -1);
+    assert(strcmp(error, "--no-new-keyring is not supported yet") == 0);
+    assert(parse_command_line(4, unknown_start, &request, &error) == -1);
+    assert(parse_command_line(4, unknown_state, &request, &error) == -1);
+    assert(parse_command_line(5, unknown_kill, &request, &error) == -1);
+    assert(parse_command_line(4, unknown_delete, &request, &error) == -1);
+}
+
 static void test_invalid_config_is_rejected(void)
 {
     oci_config *config = NULL;
@@ -641,6 +732,8 @@ void test_basic_suite(void)
 {
     test_version_is_available();
     test_command_parsing();
+    test_captured_docker_arguments();
+    test_unsupported_options();
     test_invalid_config_is_rejected();
     test_config_is_loaded();
     test_mount_config_is_borrowed();
