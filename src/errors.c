@@ -65,6 +65,10 @@ const char *error_message(enum error_code code) {
     return "requested namespace is not supported yet";
   case ERROR_NAMESPACE_CREATE:
     return "cannot create requested namespace";
+  case ERROR_HOSTNAME_CONFIG:
+    return "hostname requires a private UTS namespace and valid length";
+  case ERROR_HOSTNAME_SET:
+    return "cannot set container hostname";
   case ERROR_CGROUP_CONFIG:
     return "invalid cgroup configuration";
   case ERROR_CGROUP_MANAGER:

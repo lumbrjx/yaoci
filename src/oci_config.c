@@ -7,6 +7,28 @@
 #include "yaoci/oci_config.h"
 #include "yaoci/dp.h"
 
+/** Validate a hostname without risking a change to the runtime's UTS state. */
+static enum error_code validate_hostname(const oci_config *config) {
+  size_t index;
+
+  if (config->hostname == NULL || config->hostname[0] == '\0')
+    return ERROR_NONE;
+  if (strlen(config->hostname) > HOST_NAME_MAX || config->linux == NULL)
+    return ERROR_HOSTNAME_CONFIG;
+  if (config->linux->namespaces_len != 0 &&
+      config->linux->namespaces == NULL)
+    return ERROR_HOSTNAME_CONFIG;
+  for (index = 0; index < config->linux->namespaces_len; index++) {
+    runtime_spec_schema_defs_linux_namespace_reference *entry =
+        config->linux->namespaces[index];
+
+    if (entry != NULL && entry->type != NULL &&
+        strcmp(entry->type, "uts") == 0)
+      return ERROR_NONE;
+  }
+  return ERROR_HOSTNAME_CONFIG;
+}
+
 enum error_code load_config(const char *bundle, oci_config **config) {
   char *parse_error = NULL;
   struct dp_stream_result input;
@@ -75,8 +97,7 @@ enum error_code validate_config(const oci_config *config) {
         (mount->options_len != 0 && mount->options == NULL))
       return ERROR_MOUNT_CONFIG;
   }
-
-  return ERROR_NONE;
+  return validate_hostname(config);
 }
 
 void free_config(oci_config *config) {
@@ -120,6 +141,7 @@ struct process_settings config_process(const oci_config *config) {
   settings.arguments = config->process->args;
   settings.environment = config->process->env;
   settings.directory = config->process->cwd;
+  settings.hostname = config->hostname;
   settings.terminal = config->process->terminal;
   if (config->linux != NULL) {
     size_t index;

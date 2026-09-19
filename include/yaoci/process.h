@@ -55,6 +55,7 @@ struct process_settings {
   char **arguments;
   char **environment;
   const char *directory;
+  const char *hostname;
   struct user_settings user;
   struct mount_settings mounts[PROCESS_MOUNT_MAX];
   size_t mount_count;

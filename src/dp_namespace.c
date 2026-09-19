@@ -3,6 +3,8 @@
 #endif
 
 #include <sched.h>
+#include <string.h>
+#include <unistd.h>
 
 #include "yaoci/dp.h"
 
@@ -38,4 +40,11 @@ enum error_code dp_enter_namespaces(unsigned namespaces) {
   if (flags == 0)
     return ERROR_NONE;
   return unshare(flags) == 0 ? ERROR_NONE : ERROR_NAMESPACE_CREATE;
+}
+
+enum error_code dp_set_hostname(const char *hostname) {
+  if (hostname == NULL || hostname[0] == '\0')
+    return ERROR_NONE;
+  return sethostname(hostname, strlen(hostname)) == 0 ? ERROR_NONE
+                                                    : ERROR_HOSTNAME_SET;
 }

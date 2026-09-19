@@ -66,6 +66,8 @@ void run_process_child(struct process_request request,
 
   dp_close(files.terminal_master);
   error = dp_enter_namespaces(settings.namespaces);
+  if (!error)
+    error = dp_set_hostname(settings.hostname);
   if (error)
     dp_abort_child(files.errors[1], child_error(error));
   if (settings.namespaces & DP_NAMESPACE_MOUNT) {

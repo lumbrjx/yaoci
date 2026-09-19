@@ -356,6 +356,9 @@ _Noreturn void dp_abort_child(int error_descriptor,
 /** Enter non-PID namespaces requested by a process. */
 enum error_code dp_enter_namespaces(unsigned namespaces);
 
+/** Set the hostname in the already-entered private UTS namespace. */
+enum error_code dp_set_hostname(const char *hostname);
+
 /** Apply ordered mounts and identify the exact failed operation. */
 struct dp_mount_result dp_apply_mounts(int root,
                                        const struct mount_settings *mounts,

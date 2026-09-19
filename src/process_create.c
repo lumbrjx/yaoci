@@ -1,3 +1,6 @@
+#include <limits.h>
+#include <string.h>
+
 #include "cgroup.h"
 #include "process_kernel.h"
 #include "process_resources.h"
@@ -19,6 +22,10 @@ static enum error_code validate_request(struct process_request request) {
       (settings.mount_count != 0 &&
        !(settings.namespaces & DP_NAMESPACE_MOUNT)))
     return ERROR_MOUNT_CONFIG;
+  if (settings.hostname != NULL && settings.hostname[0] != '\0' &&
+      (strlen(settings.hostname) > HOST_NAME_MAX ||
+       !(settings.namespaces & DP_NAMESPACE_UTS)))
+    return ERROR_HOSTNAME_CONFIG;
   return dp_validate_inherited_fds(request.preserve_fds);
 }
 

@@ -250,6 +250,34 @@ static void test_config_is_loaded(void)
     free_config(config);
 }
 
+/** Borrow hostname configuration only when an isolated UTS namespace exists. */
+static void test_hostname_config(void)
+{
+    runtime_spec_schema_defs_linux_namespace_reference uts = {.type = "uts"};
+    runtime_spec_schema_defs_linux_namespace_reference *namespaces[] = {&uts};
+    runtime_spec_schema_config_linux linux_config = {
+        .namespaces = namespaces, .namespaces_len = 1};
+    char too_long[HOST_NAME_MAX + 2];
+    oci_config *config = NULL;
+    struct process_settings settings;
+
+    assert(load_config("tests/fixtures", &config) == ERROR_NONE);
+    config->hostname = "yaoci-test";
+    assert(validate_config(config) == ERROR_HOSTNAME_CONFIG);
+    config->linux = &linux_config;
+    assert(validate_config(config) == ERROR_NONE);
+    settings = config_process(config);
+    assert(settings.hostname == config->hostname);
+    assert(settings.namespaces & DP_NAMESPACE_UTS);
+    memset(too_long, 'x', sizeof(too_long) - 1);
+    too_long[sizeof(too_long) - 1] = '\0';
+    config->hostname = too_long;
+    assert(validate_config(config) == ERROR_HOSTNAME_CONFIG);
+    config->hostname = NULL;
+    config->linux = NULL;
+    free_config(config);
+}
+
 static void test_mount_config_is_borrowed(void)
 {
     char *options[] = {"nosuid", "size=4096"};
@@ -736,6 +764,7 @@ void test_basic_suite(void)
     test_unsupported_options();
     test_invalid_config_is_rejected();
     test_config_is_loaded();
+    test_hostname_config();
     test_mount_config_is_borrowed();
     test_cgroup_config_is_borrowed_and_validated();
     test_rootfs_cannot_escape_bundle();

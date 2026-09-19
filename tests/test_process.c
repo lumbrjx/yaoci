@@ -66,6 +66,68 @@ static void test_process_rejects_invalid_systemd_scope(void)
     assert(create_process(request).error == ERROR_CGROUP_CONFIG);
 }
 
+/** Never let a process request set the runtime's own hostname. */
+static void test_process_rejects_shared_hostname(void)
+{
+    char *arguments[] = {"/not-started", NULL};
+    struct process_settings settings = {
+        .arguments = arguments, .directory = "/", .hostname = "unsafe"};
+    struct process_request request = {.settings = settings, .rootfs = "/"};
+
+    assert(create_process(request).error == ERROR_HOSTNAME_CONFIG);
+}
+
+/** Observe the configured hostname from a child without changing the host. */
+static void test_process_applies_hostname(void)
+{
+    const struct timespec pause = {0, 10000000};
+    char temporary_root[] = "/tmp/yaoci-hostname.XXXXXX";
+    char output[PATH_MAX];
+    char host_before[HOST_NAME_MAX + 1];
+    char host_after[HOST_NAME_MAX + 1];
+    char observed[HOST_NAME_MAX + 2];
+    char *arguments[] = {"/bin/sh", "-c", "/bin/hostname > observed", NULL};
+    struct process_settings settings = {
+        .arguments = arguments,
+        .directory = temporary_root,
+        .hostname = "yaoci-test-host",
+        .namespaces = DP_NAMESPACE_UTS};
+    struct process_request request = {.settings = settings, .rootfs = "/"};
+    struct process_check check = {PROCESS_ALIVE, ERROR_NONE};
+    struct process_result created;
+    FILE *stream;
+    int attempt;
+
+    if (geteuid() != 0)
+        return;
+    assert(gethostname(host_before, sizeof(host_before)) == 0);
+    assert(mkdtemp(temporary_root) != NULL);
+    created = create_process(request);
+    assert(created.error == ERROR_NONE);
+    assert(start_process(created.process, created.execution_channel) ==
+           ERROR_NONE);
+    for (attempt = 0; attempt < 500 && check.status == PROCESS_ALIVE;
+         attempt++) {
+        check = check_process(created.process);
+        assert(check.error == ERROR_NONE);
+        if (check.status == PROCESS_ALIVE)
+            assert(nanosleep(&pause, NULL) == 0);
+    }
+    assert(check.status == PROCESS_GONE);
+    assert(snprintf(output, sizeof(output), "%s/observed", temporary_root) >
+           0);
+    stream = fopen(output, "r");
+    assert(stream != NULL);
+    assert(fgets(observed, sizeof(observed), stream) != NULL);
+    assert(fclose(stream) == 0);
+    observed[strcspn(observed, "\n")] = '\0';
+    assert(strcmp(observed, settings.hostname) == 0);
+    assert(gethostname(host_after, sizeof(host_after)) == 0);
+    assert(strcmp(host_before, host_after) == 0);
+    assert(unlink(output) == 0);
+    assert(rmdir(temporary_root) == 0);
+}
+
 static void test_process_enters_rootfs(void)
 {
     char temporary_root[] = "/tmp/yaoci-rootfs.XXXXXX";
@@ -525,6 +587,8 @@ void test_process_suite(void)
 {
     test_process_operations_complete_the_lifecycle();
     test_process_rejects_invalid_systemd_scope();
+    test_process_rejects_shared_hostname();
+    test_process_applies_hostname();
     test_process_enters_rootfs();
     test_missing_process_directory_is_reported();
     test_process_applies_directory_and_environment();
