@@ -39,6 +39,8 @@ const char *error_message(enum error_code code) {
     return "cannot prepare mount destination";
   case ERROR_MOUNT_APPLY:
     return "cannot apply configured mount";
+  case ERROR_MOUNT_PATH_RULE:
+    return "cannot apply masked or read-only path";
   case ERROR_PROCESS_REQUIRED:
     return "process is required";
   case ERROR_PROCESS_ARGS_REQUIRED:

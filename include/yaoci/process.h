@@ -59,6 +59,10 @@ struct process_settings {
   struct user_settings user;
   struct mount_settings mounts[PROCESS_MOUNT_MAX];
   size_t mount_count;
+  char **masked_paths;
+  size_t masked_path_count;
+  char **readonly_paths;
+  size_t readonly_path_count;
   bool terminal;
   unsigned namespaces;
 };

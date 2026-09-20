@@ -29,6 +29,51 @@ static enum error_code validate_hostname(const oci_config *config) {
   return ERROR_HOSTNAME_CONFIG;
 }
 
+/** Require absolute paths without traversal for filesystem restrictions. */
+static enum error_code validate_rule_paths(char *const *paths, size_t count) {
+  size_t index;
+
+  if (count != 0 && paths == NULL)
+    return ERROR_MOUNT_CONFIG;
+  for (index = 0; index < count; index++) {
+    const char *path = paths[index];
+    const char *part;
+
+    if (path == NULL || path[0] != '/' || path[1] == '\0')
+      return ERROR_MOUNT_CONFIG;
+    part = path + 1;
+    while (*part != '\0') {
+      const char *end = strchr(part, '/');
+      size_t length = end == NULL ? strlen(part) : (size_t)(end - part);
+
+      if (length == 0 || length > NAME_MAX ||
+          (length == 1 && part[0] == '.') ||
+          (length == 2 && part[0] == '.' && part[1] == '.'))
+        return ERROR_MOUNT_CONFIG;
+      if (end == NULL)
+        break;
+      part = end + 1;
+      if (*part == '\0')
+        return ERROR_MOUNT_CONFIG;
+    }
+  }
+  return ERROR_NONE;
+}
+
+/** Validate both OCI path-restriction lists before creating a child. */
+static enum error_code validate_path_rules(const oci_config *config) {
+  enum error_code error;
+
+  if (config->linux == NULL)
+    return ERROR_NONE;
+  error = validate_rule_paths(config->linux->masked_paths,
+                              config->linux->masked_paths_len);
+  if (error)
+    return error;
+  return validate_rule_paths(config->linux->readonly_paths,
+                             config->linux->readonly_paths_len);
+}
+
 enum error_code load_config(const char *bundle, oci_config **config) {
   char *parse_error = NULL;
   struct dp_stream_result input;
@@ -58,6 +103,7 @@ enum error_code load_config(const char *bundle, oci_config **config) {
 }
 
 enum error_code validate_config(const oci_config *config) {
+  enum error_code error;
   size_t index;
 
   if (config == NULL) {
@@ -97,7 +143,10 @@ enum error_code validate_config(const oci_config *config) {
         (mount->options_len != 0 && mount->options == NULL))
       return ERROR_MOUNT_CONFIG;
   }
-  return validate_hostname(config);
+  error = validate_hostname(config);
+  if (error)
+    return error;
+  return validate_path_rules(config);
 }
 
 void free_config(oci_config *config) {
@@ -166,6 +215,10 @@ struct process_settings config_process(const oci_config *config) {
       else if (strcmp(type, "user") == 0)
         settings.namespaces |= DP_NAMESPACE_USER;
     }
+    settings.masked_paths = config->linux->masked_paths;
+    settings.masked_path_count = config->linux->masked_paths_len;
+    settings.readonly_paths = config->linux->readonly_paths;
+    settings.readonly_path_count = config->linux->readonly_paths_len;
   }
   settings.mount_count = config->mounts_len;
   if (settings.mount_count > PROCESS_MOUNT_MAX)

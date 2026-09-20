@@ -364,6 +364,12 @@ struct dp_mount_result dp_apply_mounts(int root,
                                        const struct mount_settings *mounts,
                                        size_t count);
 
+/** Hide and protect existing paths after configured mounts are in place. */
+struct dp_mount_result dp_apply_path_rules(int root, char *const *masked,
+                                           size_t masked_count,
+                                           char *const *readonly,
+                                           size_t readonly_count);
+
 /** Return clone flags required while creating a namespaced child. */
 int dp_namespace_clone_flags(unsigned namespaces);
 

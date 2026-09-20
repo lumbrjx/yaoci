@@ -551,6 +551,108 @@ static void test_process_applies_filesystem_mounts(void)
     assert(rmdir(temporary_root) == 0);
 }
 
+/** Create one regular fixture file with known contents. */
+static void create_rule_file(const char *path) {
+    int descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+
+    assert(descriptor >= 0);
+    assert(write(descriptor, "visible", 7) == 7);
+    assert(close(descriptor) == 0);
+}
+
+/** Verify path restrictions live only in the child's mount namespace. */
+static void test_process_applies_path_rules(void)
+{
+    char root[] = "/tmp/yaoci-path-rules.XXXXXX";
+    char secret[PATH_MAX];
+    char hidden[PATH_MAX];
+    char hidden_file[PATH_MAX];
+    char readonly_file[PATH_MAX];
+    char readonly_dir[PATH_MAX];
+    char absent[PATH_MAX];
+    char unsafe_link[PATH_MAX];
+    char child_path[PATH_MAX + 64];
+    char *masked[] = {secret, hidden, absent};
+    char *readonly[] = {readonly_file, readonly_dir};
+    char *arguments[] = {"/not-started", NULL};
+    struct process_settings settings = {
+        .arguments = arguments,
+        .directory = "/",
+        .masked_paths = masked,
+        .masked_path_count = 3,
+        .readonly_paths = readonly,
+        .readonly_path_count = 2,
+        .namespaces = DP_NAMESPACE_MOUNT};
+    struct process_request request = {.settings = settings, .rootfs = "/"};
+    struct process_result created;
+    int descriptor;
+    char content[8];
+
+    settings.namespaces = 0;
+    request.settings = settings;
+    assert(create_process(request).error == ERROR_MOUNT_CONFIG);
+    if (geteuid() != 0)
+        return;
+    settings.namespaces = DP_NAMESPACE_MOUNT;
+    request.settings = settings;
+    assert(mkdtemp(root) != NULL);
+    assert(snprintf(secret, sizeof(secret), "%s/secret", root) > 0);
+    assert(snprintf(hidden, sizeof(hidden), "%s/hidden", root) > 0);
+    assert(snprintf(hidden_file, sizeof(hidden_file), "%s/file", hidden) > 0);
+    assert(snprintf(readonly_file, sizeof(readonly_file), "%s/readonly", root) > 0);
+    assert(snprintf(readonly_dir, sizeof(readonly_dir), "%s/protected", root) > 0);
+    assert(snprintf(absent, sizeof(absent), "%s/absent", root) > 0);
+    assert(snprintf(unsafe_link, sizeof(unsafe_link), "%s/link", root) > 0);
+    assert(mkdir(hidden, 0700) == 0);
+    assert(mkdir(readonly_dir, 0700) == 0);
+    create_rule_file(secret);
+    create_rule_file(hidden_file);
+    create_rule_file(readonly_file);
+    assert(symlink("/etc/passwd", unsafe_link) == 0);
+    masked[0] = unsafe_link;
+    request.settings = settings;
+    assert(create_process(request).error == ERROR_MOUNT_CONFIG);
+    masked[0] = secret;
+
+    created = create_process(request);
+    assert(created.error == ERROR_NONE);
+    assert(snprintf(child_path, sizeof(child_path), "/proc/%lld/root%s",
+                    (long long)created.process.id, secret) > 0);
+    descriptor = open(child_path, O_RDONLY);
+    if (descriptor >= 0) {
+        assert(read(descriptor, content, sizeof(content)) == 0);
+        assert(close(descriptor) == 0);
+    } else {
+        assert(errno == EACCES || errno == EPERM);
+    }
+    assert(snprintf(child_path, sizeof(child_path), "/proc/%lld/root%s/file",
+                    (long long)created.process.id, hidden) > 0);
+    assert(access(child_path, F_OK) == -1 && errno == ENOENT);
+    assert(snprintf(child_path, sizeof(child_path), "/proc/%lld/root%s",
+                    (long long)created.process.id, readonly_file) > 0);
+    assert(open(child_path, O_WRONLY) == -1 && errno == EROFS);
+    assert(snprintf(child_path, sizeof(child_path), "/proc/%lld/root%s/new",
+                    (long long)created.process.id, readonly_dir) > 0);
+    assert(open(child_path, O_WRONLY | O_CREAT, 0600) == -1 && errno == EROFS);
+    assert(terminate_process(created.process) == ERROR_NONE);
+
+    descriptor = open(secret, O_RDONLY);
+    assert(descriptor >= 0);
+    assert(read(descriptor, content, 7) == 7);
+    assert(memcmp(content, "visible", 7) == 0);
+    assert(close(descriptor) == 0);
+    descriptor = open(readonly_file, O_WRONLY);
+    assert(descriptor >= 0);
+    assert(close(descriptor) == 0);
+    assert(unlink(secret) == 0);
+    assert(unlink(unsafe_link) == 0);
+    assert(unlink(hidden_file) == 0);
+    assert(rmdir(hidden) == 0);
+    assert(unlink(readonly_file) == 0);
+    assert(rmdir(readonly_dir) == 0);
+    assert(rmdir(root) == 0);
+}
+
 static void test_process_reports_mount_failure_context(void)
 {
     char temporary_root[] = "/tmp/yaoci-mount-error.XXXXXX";
@@ -599,5 +701,6 @@ void test_process_suite(void)
     test_process_reports_execution_failure();
     test_pid_namespace_process_reaches_created_state();
     test_process_applies_filesystem_mounts();
+    test_process_applies_path_rules();
     test_process_reports_mount_failure_context();
 }

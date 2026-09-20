@@ -82,6 +82,12 @@ void run_process_child(struct process_request request,
                               settings.mount_count);
     if (mounted.error)
       dp_abort_child(files.errors[1], mount_report(mounted));
+    mounted = dp_apply_path_rules(files.rootfs, settings.masked_paths,
+                                  settings.masked_path_count,
+                                  settings.readonly_paths,
+                                  settings.readonly_path_count);
+    if (mounted.error)
+      dp_abort_child(files.errors[1], mount_report(mounted));
   }
   if (error)
     dp_abort_child(files.errors[1], child_error(error));

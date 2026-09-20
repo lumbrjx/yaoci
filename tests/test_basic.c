@@ -308,6 +308,38 @@ static void test_mount_config_is_borrowed(void)
     free_config(config);
 }
 
+/** Borrow valid OCI path rules and reject paths outside the rootfs. */
+static void test_path_rule_config(void)
+{
+    runtime_spec_schema_config_linux linux_config = {0};
+    char *masked[] = {"/proc/kcore"};
+    char *readonly[] = {"/proc/sys"};
+    oci_config *config = NULL;
+    struct process_settings settings;
+
+    assert(load_config("tests/fixtures", &config) == ERROR_NONE);
+    config->linux = &linux_config;
+    linux_config.masked_paths = masked;
+    linux_config.masked_paths_len = 1;
+    linux_config.readonly_paths = readonly;
+    linux_config.readonly_paths_len = 1;
+    assert(validate_config(config) == ERROR_NONE);
+    settings = config_process(config);
+    assert(settings.masked_paths == masked);
+    assert(settings.masked_path_count == 1);
+    assert(settings.readonly_paths == readonly);
+    assert(settings.readonly_path_count == 1);
+    masked[0] = "/proc/../outside";
+    assert(validate_config(config) == ERROR_MOUNT_CONFIG);
+    masked[0] = "relative";
+    assert(validate_config(config) == ERROR_MOUNT_CONFIG);
+    masked[0] = "/proc/kcore";
+    readonly[0] = "/proc//sys";
+    assert(validate_config(config) == ERROR_MOUNT_CONFIG);
+    config->linux = NULL;
+    free_config(config);
+}
+
 static void test_cgroup_config_is_borrowed_and_validated(void)
 {
     runtime_spec_schema_config_linux linux_config = {
@@ -766,6 +798,7 @@ void test_basic_suite(void)
     test_config_is_loaded();
     test_hostname_config();
     test_mount_config_is_borrowed();
+    test_path_rule_config();
     test_cgroup_config_is_borrowed_and_validated();
     test_rootfs_cannot_escape_bundle();
     test_incomplete_config_is_rejected();

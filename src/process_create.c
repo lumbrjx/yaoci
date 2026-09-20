@@ -22,6 +22,13 @@ static enum error_code validate_request(struct process_request request) {
       (settings.mount_count != 0 &&
        !(settings.namespaces & DP_NAMESPACE_MOUNT)))
     return ERROR_MOUNT_CONFIG;
+  if ((settings.masked_path_count != 0 ||
+       settings.readonly_path_count != 0) &&
+      !(settings.namespaces & DP_NAMESPACE_MOUNT))
+    return ERROR_MOUNT_CONFIG;
+  if ((settings.masked_path_count != 0 && settings.masked_paths == NULL) ||
+      (settings.readonly_path_count != 0 && settings.readonly_paths == NULL))
+    return ERROR_MOUNT_CONFIG;
   if (settings.hostname != NULL && settings.hostname[0] != '\0' &&
       (strlen(settings.hostname) > HOST_NAME_MAX ||
        !(settings.namespaces & DP_NAMESPACE_UTS)))
