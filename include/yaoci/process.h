@@ -9,6 +9,7 @@
 #include "yaoci/errors.h"
 
 #define PROCESS_MOUNT_MAX 64
+#define PROCESS_LIMIT_MAX 16
 #define PROCESS_CGROUP_PATH_MAX 4095
 #define PROCESS_CGROUP_UNIT_MAX 255
 
@@ -28,6 +29,13 @@ struct mount_settings {
   const char *filesystem;
   char **options;
   size_t option_count;
+};
+
+/** Borrowed name and values of one process resource limit. */
+struct process_limit {
+  const char *name;
+  uint64_t soft;
+  uint64_t hard;
 };
 
 /** Backend selected to manage one container control group. */
@@ -59,11 +67,14 @@ struct process_settings {
   struct user_settings user;
   struct mount_settings mounts[PROCESS_MOUNT_MAX];
   size_t mount_count;
+  struct process_limit limits[PROCESS_LIMIT_MAX];
+  size_t limit_count;
   char **masked_paths;
   size_t masked_path_count;
   char **readonly_paths;
   size_t readonly_path_count;
   bool terminal;
+  bool no_new_privileges;
   unsigned namespaces;
 };
 

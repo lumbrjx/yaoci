@@ -74,6 +74,33 @@ static enum error_code validate_path_rules(const oci_config *config) {
                              config->linux->readonly_paths_len);
 }
 
+/** Validate configured limits before any process resources are acquired. */
+static enum error_code validate_limits(const oci_config *config) {
+  size_t index;
+
+  if (config->process->rlimits_len > PROCESS_LIMIT_MAX ||
+      (config->process->rlimits_len != 0 && config->process->rlimits == NULL))
+    return ERROR_PROCESS_LIMIT_CONFIG;
+  for (index = 0; index < config->process->rlimits_len; index++) {
+    runtime_spec_schema_config_schema_process_rlimits_element *entry =
+        config->process->rlimits[index];
+    struct process_limit limit;
+    size_t previous;
+
+    if (entry == NULL || entry->type == NULL || !entry->soft_present ||
+        !entry->hard_present)
+      return ERROR_PROCESS_LIMIT_CONFIG;
+    limit = (struct process_limit){entry->type, entry->soft, entry->hard};
+    if (dp_validate_limits(&limit, 1))
+      return ERROR_PROCESS_LIMIT_CONFIG;
+    for (previous = 0; previous < index; previous++) {
+      if (strcmp(entry->type, config->process->rlimits[previous]->type) == 0)
+        return ERROR_PROCESS_LIMIT_CONFIG;
+    }
+  }
+  return ERROR_NONE;
+}
+
 enum error_code load_config(const char *bundle, oci_config **config) {
   char *parse_error = NULL;
   struct dp_stream_result input;
@@ -146,6 +173,9 @@ enum error_code validate_config(const oci_config *config) {
   error = validate_hostname(config);
   if (error)
     return error;
+  error = validate_limits(config);
+  if (error)
+    return error;
   return validate_path_rules(config);
 }
 
@@ -192,6 +222,17 @@ struct process_settings config_process(const oci_config *config) {
   settings.directory = config->process->cwd;
   settings.hostname = config->hostname;
   settings.terminal = config->process->terminal;
+  settings.no_new_privileges = config->process->no_new_privileges;
+  settings.limit_count = config->process->rlimits_len;
+  if (settings.limit_count > PROCESS_LIMIT_MAX)
+    settings.limit_count = PROCESS_LIMIT_MAX;
+  for (size_t index = 0; index < settings.limit_count; index++) {
+    runtime_spec_schema_config_schema_process_rlimits_element *entry =
+        config->process->rlimits[index];
+
+    settings.limits[index] =
+        (struct process_limit){entry->type, entry->soft, entry->hard};
+  }
   if (config->linux != NULL) {
     size_t index;
 

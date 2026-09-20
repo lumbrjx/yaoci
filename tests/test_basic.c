@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -306,6 +308,62 @@ static void test_mount_config_is_borrowed(void)
     config->mounts = NULL;
     config->mounts_len = 0;
     free_config(config);
+}
+
+/** Validate resource limits and borrow privilege settings from the config. */
+static void test_process_limit_config(void)
+{
+    runtime_spec_schema_config_schema_process_rlimits_element limit = {
+        .type = "RLIMIT_NOFILE", .soft = 64, .hard = 128,
+        .soft_present = 1, .hard_present = 1};
+    runtime_spec_schema_config_schema_process_rlimits_element *limits[] = {
+        &limit, &limit};
+    oci_config *config = NULL;
+    struct process_settings settings;
+
+    assert(load_config("tests/fixtures", &config) == ERROR_NONE);
+    config->process->rlimits = limits;
+    config->process->rlimits_len = 1;
+    config->process->no_new_privileges = true;
+    assert(validate_config(config) == ERROR_NONE);
+    settings = config_process(config);
+    assert(settings.limit_count == 1);
+    assert(strcmp(settings.limits[0].name, "RLIMIT_NOFILE") == 0);
+    assert(settings.limits[0].soft == 64);
+    assert(settings.limits[0].hard == 128);
+    assert(settings.no_new_privileges);
+    limit.soft = 129;
+    assert(validate_config(config) == ERROR_PROCESS_LIMIT_CONFIG);
+    limit.soft = 64;
+    limit.type = "RLIMIT_NOT_REAL";
+    assert(validate_config(config) == ERROR_PROCESS_LIMIT_CONFIG);
+    limit.type = "RLIMIT_NOFILE";
+    config->process->rlimits_len = 2;
+    assert(validate_config(config) == ERROR_PROCESS_LIMIT_CONFIG);
+    config->process->rlimits = NULL;
+    config->process->rlimits_len = 0;
+    free_config(config);
+}
+
+/** Exercise limit and privilege installation without requiring root. */
+static void test_process_limit_data_plane(void)
+{
+    struct process_limit limit = {"RLIMIT_NOFILE", 64, 128};
+    struct rlimit observed;
+    pid_t child = fork();
+    int status;
+
+    assert(child != -1);
+    if (child == 0) {
+        assert(dp_set_limits(&limit, 1) == ERROR_NONE);
+        assert(getrlimit(RLIMIT_NOFILE, &observed) == 0);
+        assert(observed.rlim_cur == 64 && observed.rlim_max == 128);
+        assert(dp_set_no_new_privileges(true) == ERROR_NONE);
+        assert(prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 1);
+        _exit(0);
+    }
+    assert(waitpid(child, &status, 0) == child);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
 /** Borrow valid OCI path rules and reject paths outside the rootfs. */
@@ -798,6 +856,8 @@ void test_basic_suite(void)
     test_config_is_loaded();
     test_hostname_config();
     test_mount_config_is_borrowed();
+    test_process_limit_config();
+    test_process_limit_data_plane();
     test_path_rule_config();
     test_cgroup_config_is_borrowed_and_validated();
     test_rootfs_cannot_escape_bundle();

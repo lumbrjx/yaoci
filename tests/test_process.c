@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/vfs.h>
@@ -307,6 +308,57 @@ static void test_process_applies_user_and_groups(void)
     }
     assert(created.error == ERROR_NONE);
     assert_process_user(created.process.id);
+    assert(terminate_process(created.process) == ERROR_NONE);
+}
+
+/** Check limits at CREATE and no-new-privileges after START. */
+static void test_process_applies_limits_and_privileges(void)
+{
+    char *arguments[] = {"/bin/sleep", "30", NULL};
+    struct process_settings settings = {
+        .arguments = arguments,
+        .directory = "/",
+        .limits = {{"RLIMIT_NOFILE", 64, 128}},
+        .limit_count = 1,
+        .no_new_privileges = true};
+    struct process_request request = {.settings = settings, .rootfs = "/"};
+    struct process_result created;
+    struct rlimit observed;
+    char path[64];
+    char line[256];
+    FILE *status;
+    bool found = false;
+
+    assert(dp_validate_limits(settings.limits, settings.limit_count) ==
+           ERROR_NONE);
+    settings.limits[0].name = "RLIMIT_NOT_REAL";
+    assert(create_process((struct process_request){.settings = settings,
+                                                   .rootfs = "/"}).error ==
+           ERROR_PROCESS_LIMIT_CONFIG);
+    settings.limits[0].name = "RLIMIT_NOFILE";
+    if (geteuid() != 0)
+        return;
+    request.settings = settings;
+    created = create_process(request);
+    assert(created.error == ERROR_NONE);
+    assert(prlimit((pid_t)created.process.id, RLIMIT_NOFILE, NULL, &observed) ==
+           0);
+    assert(observed.rlim_cur == 64 && observed.rlim_max == 128);
+    assert(start_process(created.process, created.execution_channel) ==
+           ERROR_NONE);
+    assert(snprintf(path, sizeof(path), "/proc/%lld/status",
+                    (long long)created.process.id) > 0);
+    status = fopen(path, "r");
+    assert(status != NULL);
+    while (fgets(line, sizeof(line), status) != NULL) {
+        if (strncmp(line, "NoNewPrivs:", 11) == 0) {
+            assert(strtol(line + 11, NULL, 10) == 1);
+            found = true;
+            break;
+        }
+    }
+    assert(fclose(status) == 0);
+    assert(found);
     assert(terminate_process(created.process) == ERROR_NONE);
 }
 
@@ -695,6 +747,7 @@ void test_process_suite(void)
     test_missing_process_directory_is_reported();
     test_process_applies_directory_and_environment();
     test_process_applies_user_and_groups();
+    test_process_applies_limits_and_privileges();
     test_terminal_process_is_created();
     test_process_inherits_standard_output();
     test_process_preserves_requested_descriptors();

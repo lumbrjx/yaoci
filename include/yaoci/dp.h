@@ -12,6 +12,7 @@
 #include "yaoci/errors.h"
 
 struct mount_settings;
+struct process_limit;
 
 /** Bounded delivery policy for one platform operation. */
 struct dp_policy {
@@ -341,6 +342,16 @@ enum error_code dp_enter_root(int root, const char *directory);
 /** Replace supplementary groups, GID, and UID in privilege-safe order. */
 enum error_code dp_set_user(uid_t uid, gid_t gid, const gid_t *groups,
                             size_t group_count);
+
+/** Validate supported resource names and soft/hard limit pairs. */
+enum error_code dp_validate_limits(const struct process_limit *limits,
+                                   size_t count);
+
+/** Install process limits before dropping the child's identity. */
+enum error_code dp_set_limits(const struct process_limit *limits, size_t count);
+
+/** Prevent the next exec from gaining new privilege when requested. */
+enum error_code dp_set_no_new_privileges(bool enabled);
 
 /** Create a terminal session and connect its slave to standard I/O. */
 enum error_code dp_attach_terminal(int slave);

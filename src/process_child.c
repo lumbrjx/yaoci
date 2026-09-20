@@ -36,6 +36,9 @@ static enum error_code apply_process_settings(
 
   if (error)
     return error;
+  error = dp_set_limits(settings.limits, settings.limit_count);
+  if (error)
+    return error;
   return apply_user(settings.user);
 }
 
@@ -98,6 +101,8 @@ void run_process_child(struct process_request request,
   if (error)
     dp_abort_child(files.errors[1], child_error(error));
   error = wait_for_start(files);
+  if (!error)
+    error = dp_set_no_new_privileges(settings.no_new_privileges);
   if (!error)
     error = dp_execute(settings.arguments, settings.environment,
                        request.preserve_fds);
