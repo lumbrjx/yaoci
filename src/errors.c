@@ -61,6 +61,10 @@ const char *error_message(enum error_code code) {
     return "cannot apply process resource limit";
   case ERROR_PROCESS_PRIVILEGES:
     return "cannot apply process privilege restrictions";
+  case ERROR_PROCESS_CAPABILITIES_CONFIG:
+    return "invalid process capability configuration";
+  case ERROR_PROCESS_CAPABILITIES:
+    return "cannot apply process capabilities";
   case ERROR_PROCESS_IO:
     return "cannot prepare process standard I/O";
   case ERROR_PROCESS_FDS:

@@ -13,6 +13,7 @@
 
 struct mount_settings;
 struct process_limit;
+struct process_capabilities;
 
 /** Bounded delivery policy for one platform operation. */
 struct dp_policy {
@@ -352,6 +353,18 @@ enum error_code dp_set_limits(const struct process_limit *limits, size_t count);
 
 /** Prevent the next exec from gaining new privilege when requested. */
 enum error_code dp_set_no_new_privileges(bool enabled);
+
+/** Check capability names and relationships without changing credentials. */
+enum error_code dp_validate_capabilities(
+    const struct process_capabilities *capabilities);
+
+/** Drop unwanted bounding capabilities and preserve sets across a UID change. */
+enum error_code dp_prepare_capabilities(
+    const struct process_capabilities *capabilities);
+
+/** Install capability sets after changing UID and before program execution. */
+enum error_code dp_set_capabilities(
+    const struct process_capabilities *capabilities);
 
 /** Create a terminal session and connect its slave to standard I/O. */
 enum error_code dp_attach_terminal(int slave);

@@ -38,6 +38,22 @@ struct process_limit {
   uint64_t hard;
 };
 
+/** Borrowed names for one Linux capability set. */
+struct capability_list {
+  char **names;
+  size_t count;
+};
+
+/** Requested process capabilities; absent means leave inherited sets alone. */
+struct process_capabilities {
+  struct capability_list bounding;
+  struct capability_list permitted;
+  struct capability_list effective;
+  struct capability_list inheritable;
+  struct capability_list ambient;
+  bool configured;
+};
+
 /** Backend selected to manage one container control group. */
 enum cgroup_manager {
   CGROUP_MANAGER_FILESYSTEM,
@@ -65,6 +81,7 @@ struct process_settings {
   const char *directory;
   const char *hostname;
   struct user_settings user;
+  struct process_capabilities capabilities;
   struct mount_settings mounts[PROCESS_MOUNT_MAX];
   size_t mount_count;
   struct process_limit limits[PROCESS_LIMIT_MAX];

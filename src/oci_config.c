@@ -101,6 +101,29 @@ static enum error_code validate_limits(const oci_config *config) {
   return ERROR_NONE;
 }
 
+/** Borrow all five named capability sets from the parsed configuration. */
+static struct process_capabilities config_capabilities(
+    const oci_config *config) {
+  runtime_spec_schema_config_schema_process_capabilities *source =
+      config->process->capabilities;
+  struct process_capabilities result = {0};
+
+  if (source == NULL)
+    return result;
+  result.configured = true;
+  result.bounding = (struct capability_list){source->bounding,
+                                              source->bounding_len};
+  result.permitted = (struct capability_list){source->permitted,
+                                               source->permitted_len};
+  result.effective = (struct capability_list){source->effective,
+                                               source->effective_len};
+  result.inheritable = (struct capability_list){source->inheritable,
+                                                 source->inheritable_len};
+  result.ambient = (struct capability_list){source->ambient,
+                                             source->ambient_len};
+  return result;
+}
+
 enum error_code load_config(const char *bundle, oci_config **config) {
   char *parse_error = NULL;
   struct dp_stream_result input;
@@ -131,6 +154,7 @@ enum error_code load_config(const char *bundle, oci_config **config) {
 
 enum error_code validate_config(const oci_config *config) {
   enum error_code error;
+  struct process_capabilities capabilities;
   size_t index;
 
   if (config == NULL) {
@@ -174,6 +198,10 @@ enum error_code validate_config(const oci_config *config) {
   if (error)
     return error;
   error = validate_limits(config);
+  if (error)
+    return error;
+  capabilities = config_capabilities(config);
+  error = dp_validate_capabilities(&capabilities);
   if (error)
     return error;
   return validate_path_rules(config);
@@ -223,6 +251,7 @@ struct process_settings config_process(const oci_config *config) {
   settings.hostname = config->hostname;
   settings.terminal = config->process->terminal;
   settings.no_new_privileges = config->process->no_new_privileges;
+  settings.capabilities = config_capabilities(config);
   settings.limit_count = config->process->rlimits_len;
   if (settings.limit_count > PROCESS_LIMIT_MAX)
     settings.limit_count = PROCESS_LIMIT_MAX;

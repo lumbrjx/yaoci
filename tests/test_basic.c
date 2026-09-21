@@ -366,6 +366,42 @@ static void test_process_limit_data_plane(void)
     assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
+/** Validate and borrow each configured capability set without kernel calls. */
+static void test_capability_config(void)
+{
+    char *names[] = {"CAP_NET_BIND_SERVICE"};
+    char *unknown[] = {"CAP_NOT_REAL"};
+    runtime_spec_schema_config_schema_process_capabilities source = {
+        .bounding = names, .bounding_len = 1,
+        .permitted = names, .permitted_len = 1,
+        .effective = names, .effective_len = 1,
+        .inheritable = names, .inheritable_len = 1,
+        .ambient = names, .ambient_len = 1};
+    oci_config *config = NULL;
+    struct process_settings settings;
+
+    assert(load_config("tests/fixtures", &config) == ERROR_NONE);
+    config->process->capabilities = &source;
+    assert(validate_config(config) == ERROR_NONE);
+    settings = config_process(config);
+    assert(settings.capabilities.configured);
+    assert(settings.capabilities.bounding.names == names);
+    assert(settings.capabilities.permitted.names == names);
+    assert(settings.capabilities.effective.names == names);
+    assert(settings.capabilities.inheritable.names == names);
+    assert(settings.capabilities.ambient.names == names);
+    source.permitted = NULL;
+    source.permitted_len = 0;
+    assert(validate_config(config) == ERROR_PROCESS_CAPABILITIES_CONFIG);
+    source.permitted = names;
+    source.permitted_len = 1;
+    source.ambient = unknown;
+    assert(validate_config(config) == ERROR_PROCESS_CAPABILITIES_CONFIG);
+    source.ambient = names;
+    config->process->capabilities = NULL;
+    free_config(config);
+}
+
 /** Borrow valid OCI path rules and reject paths outside the rootfs. */
 static void test_path_rule_config(void)
 {
@@ -858,6 +894,7 @@ void test_basic_suite(void)
     test_mount_config_is_borrowed();
     test_process_limit_config();
     test_process_limit_data_plane();
+    test_capability_config();
     test_path_rule_config();
     test_cgroup_config_is_borrowed_and_validated();
     test_rootfs_cannot_escape_bundle();

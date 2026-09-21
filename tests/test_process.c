@@ -284,6 +284,30 @@ static void assert_process_user(pid_t process)
     assert(found_groups && first_group == 34567 && second_group == 45678);
 }
 
+/** Verify the effective UID without assuming a supplementary-group list. */
+static void assert_process_uid(pid_t process, unsigned expected)
+{
+    char path[64];
+    char line[256];
+    unsigned real, effective;
+    bool found = false;
+    FILE *stream;
+
+    assert(snprintf(path, sizeof(path), "/proc/%lld/status",
+                    (long long)process) > 0);
+    stream = fopen(path, "r");
+    assert(stream != NULL);
+    while (fgets(line, sizeof(line), stream) != NULL) {
+        if (sscanf(line, "Uid: %u %u", &real, &effective) == 2) {
+            assert(real == expected && effective == expected);
+            found = true;
+            break;
+        }
+    }
+    assert(fclose(stream) == 0);
+    assert(found);
+}
+
 static void test_process_applies_user_and_groups(void)
 {
     char *arguments[] = {"/not-started", NULL};
@@ -359,6 +383,94 @@ static void test_process_applies_limits_and_privileges(void)
     }
     assert(fclose(status) == 0);
     assert(found);
+    assert(terminate_process(created.process) == ERROR_NONE);
+}
+
+/** Inspect all five capability sets after the program has executed. */
+static void assert_process_capabilities(pid_t process,
+                                        unsigned long long expected)
+{
+    char path[64];
+    char line[256];
+    unsigned long long bounding = 0, permitted = 0, effective = 0;
+    unsigned long long inheritable = 0, ambient = 0;
+    FILE *stream;
+
+    assert(snprintf(path, sizeof(path), "/proc/%lld/status",
+                    (long long)process) > 0);
+    stream = fopen(path, "r");
+    assert(stream != NULL);
+    while (fgets(line, sizeof(line), stream) != NULL) {
+        if (strncmp(line, "CapBnd:", 7) == 0)
+            bounding = strtoull(line + 7, NULL, 16);
+        else if (strncmp(line, "CapPrm:", 7) == 0)
+            permitted = strtoull(line + 7, NULL, 16);
+        else if (strncmp(line, "CapEff:", 7) == 0)
+            effective = strtoull(line + 7, NULL, 16);
+        else if (strncmp(line, "CapInh:", 7) == 0)
+            inheritable = strtoull(line + 7, NULL, 16);
+        else if (strncmp(line, "CapAmb:", 7) == 0)
+            ambient = strtoull(line + 7, NULL, 16);
+    }
+    assert(fclose(stream) == 0);
+    assert(bounding == expected && permitted == expected);
+    assert(effective == expected && inheritable == expected);
+    assert(ambient == expected);
+}
+
+/** Confirm all five capability sets on the executed container program. */
+static void test_process_applies_capabilities(void)
+{
+    char *arguments[] = {"/bin/sleep", "30", NULL};
+    char *names[] = {"CAP_NET_BIND_SERVICE"};
+    struct process_settings settings = {
+        .arguments = arguments,
+        .directory = "/",
+        .capabilities = {
+            .bounding = {names, 1}, .permitted = {names, 1},
+            .effective = {names, 1}, .inheritable = {names, 1},
+            .ambient = {names, 1}, .configured = true}};
+    struct process_request request = {.settings = settings, .rootfs = "/"};
+    struct process_result created;
+
+    if (geteuid() != 0)
+        return;
+    created = create_process(request);
+    assert(created.error == ERROR_NONE);
+    assert(start_process(created.process, created.execution_channel) ==
+           ERROR_NONE);
+    assert_process_capabilities(created.process.id, 1ULL << 10);
+    assert(terminate_process(created.process) == ERROR_NONE);
+}
+
+/** Preserve requested capabilities while switching to a non-root UID. */
+static void test_process_applies_nonroot_capabilities(void)
+{
+    char *arguments[] = {"/bin/sleep", "30", NULL};
+    char *names[] = {"CAP_NET_BIND_SERVICE"};
+    struct process_settings settings = {
+        .arguments = arguments,
+        .directory = "/",
+        .user = {.uid = 12345, .gid = 23456, .configured = true},
+        .capabilities = {
+            .bounding = {names, 1}, .permitted = {names, 1},
+            .effective = {names, 1}, .inheritable = {names, 1},
+            .ambient = {names, 1}, .configured = true}};
+    struct process_request request = {.settings = settings, .rootfs = "/"};
+    struct process_result created;
+
+    if (geteuid() != 0)
+        return;
+    created = create_process(request);
+    if (!groups_can_be_set()) {
+        assert(created.error == ERROR_PROCESS_GROUPS);
+        return;
+    }
+    assert(created.error == ERROR_NONE);
+    assert_process_uid(created.process.id, 12345);
+    assert(start_process(created.process, created.execution_channel) ==
+           ERROR_NONE);
+    assert_process_capabilities(created.process.id, 1ULL << 10);
     assert(terminate_process(created.process) == ERROR_NONE);
 }
 
@@ -748,6 +860,8 @@ void test_process_suite(void)
     test_process_applies_directory_and_environment();
     test_process_applies_user_and_groups();
     test_process_applies_limits_and_privileges();
+    test_process_applies_capabilities();
+    test_process_applies_nonroot_capabilities();
     test_terminal_process_is_created();
     test_process_inherits_standard_output();
     test_process_preserves_requested_descriptors();

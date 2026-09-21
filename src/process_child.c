@@ -39,7 +39,13 @@ static enum error_code apply_process_settings(
   error = dp_set_limits(settings.limits, settings.limit_count);
   if (error)
     return error;
-  return apply_user(settings.user);
+  error = dp_prepare_capabilities(&settings.capabilities);
+  if (error)
+    return error;
+  error = apply_user(settings.user);
+  if (error)
+    return error;
+  return dp_set_capabilities(&settings.capabilities);
 }
 
 /** Report completed setup and wait until CREATE releases the START gate. */
