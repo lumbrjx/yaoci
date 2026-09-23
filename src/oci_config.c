@@ -1,4 +1,5 @@
 #include <limits.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -427,11 +428,85 @@ static int64_t swap_limit(
   return memory->swap - memory->limit;
 }
 
+/** Return whether a CPU or NUMA list uses the kernel's range syntax. */
+static bool valid_cpu_list(const char *list) {
+  const char *cursor = list;
+
+  if (list == NULL || *list == '\0')
+    return true;
+  while (*cursor != '\0') {
+    if (*cursor < '0' || *cursor > '9')
+      return false;
+    while (*cursor >= '0' && *cursor <= '9')
+      cursor++;
+    if (*cursor == '-') {
+      cursor++;
+      if (*cursor < '0' || *cursor > '9')
+        return false;
+      while (*cursor >= '0' && *cursor <= '9')
+        cursor++;
+    }
+    if (*cursor == '\0')
+      return true;
+    if (*cursor != ',' || cursor[1] == '\0')
+      return false;
+    cursor++;
+  }
+  return true;
+}
+
+/** Return whether an OCI CPU object requests any cgroup-v2 control. */
+static bool has_cpu_controls(
+    const runtime_spec_schema_config_linux_resources_cpu *cpu) {
+  return cpu != NULL &&
+         ((cpu->shares_present && cpu->shares != 0) || cpu->quota_present ||
+          cpu->period_present || cpu->burst_present || cpu->idle_present ||
+          (cpu->cpus != NULL && *cpu->cpus != '\0') ||
+          (cpu->mems != NULL && *cpu->mems != '\0'));
+}
+
+/** Validate CPU controls which have a direct cgroup-v2 representation. */
+static enum error_code validate_cpu(
+    const runtime_spec_schema_config_linux_resources_cpu *cpu) {
+  if (cpu == NULL)
+    return ERROR_NONE;
+  if (cpu->realtime_period_present || cpu->realtime_runtime_present)
+    return ERROR_CGROUP_CONFIG;
+  if (cpu->quota_present && (cpu->quota == 0 || cpu->quota < -1))
+    return ERROR_CGROUP_CONFIG;
+  if (cpu->period_present && (cpu->period < 1000 || cpu->period > 1000000))
+    return ERROR_CGROUP_CONFIG;
+  if (cpu->burst_present && cpu->quota_present && cpu->quota > 0 &&
+      cpu->burst > (uint64_t)cpu->quota)
+    return ERROR_CGROUP_CONFIG;
+  if (cpu->idle_present && cpu->idle != 0 && cpu->idle != 1)
+    return ERROR_CGROUP_CONFIG;
+  if (!valid_cpu_list(cpu->cpus) || !valid_cpu_list(cpu->mems))
+    return ERROR_CGROUP_CONFIG;
+  return ERROR_NONE;
+}
+
+/** Map OCI CPU shares onto cgroup-v2's logarithmic CPU weight scale. */
+static uint64_t cpu_weight(uint64_t shares) {
+  double logarithm;
+  double exponent;
+
+  if (shares <= 2)
+    return 1;
+  if (shares >= 262144)
+    return 10000;
+  logarithm = log2((double)shares);
+  exponent = (logarithm * logarithm + 125.0 * logarithm) / 612.0 -
+             7.0 / 34.0;
+  return (uint64_t)ceil(pow(10.0, exponent));
+}
+
 /** Translate OCI resource fields into backend-independent cgroup settings. */
 static struct cgroup_resources config_cgroup_resources(const oci_config *config) {
   struct cgroup_resources result = {0};
   runtime_spec_schema_config_linux_resources *resources;
   runtime_spec_schema_config_linux_resources_memory *memory;
+  runtime_spec_schema_config_linux_resources_cpu *cpu;
 
   if (config == NULL || config->linux == NULL ||
       config->linux->resources == NULL)
@@ -442,14 +517,31 @@ static struct cgroup_resources config_cgroup_resources(const oci_config *config)
     result.task_limit_set = resources->pids->limit_present;
   }
   memory = resources->memory;
-  if (memory == NULL)
+  if (memory != NULL) {
+    result.memory_limit = memory->limit;
+    result.memory_limit_set = memory->limit_present;
+    result.memory_reservation = memory->reservation;
+    result.memory_reservation_set = memory->reservation_present;
+    result.swap_limit = memory->swap_present ? swap_limit(memory) : 0;
+    result.swap_limit_set = memory->swap_present;
+  }
+  cpu = resources->cpu;
+  if (cpu == NULL)
     return result;
-  result.memory_limit = memory->limit;
-  result.memory_limit_set = memory->limit_present;
-  result.memory_reservation = memory->reservation;
-  result.memory_reservation_set = memory->reservation_present;
-  result.swap_limit = memory->swap_present ? swap_limit(memory) : 0;
-  result.swap_limit_set = memory->swap_present;
+  result.cpu_weight = cpu_weight(cpu->shares);
+  result.cpu_weight_set = cpu->shares_present && cpu->shares != 0;
+  result.cpu_quota = cpu->quota;
+  result.cpu_quota_set = cpu->quota_present;
+  result.cpu_period = cpu->period;
+  result.cpu_period_set = cpu->period_present;
+  result.cpu_burst = cpu->burst;
+  result.cpu_burst_set = cpu->burst_present;
+  result.cpu_idle = cpu->idle;
+  result.cpu_idle_set = cpu->idle_present;
+  result.allowed_cpus =
+      cpu->cpus != NULL && *cpu->cpus != '\0' ? cpu->cpus : NULL;
+  result.allowed_memory_nodes =
+      cpu->mems != NULL && *cpu->mems != '\0' ? cpu->mems : NULL;
   return result;
 }
 
@@ -458,6 +550,7 @@ enum error_code validate_cgroup_config(const oci_config *config,
   const char *path;
   runtime_spec_schema_config_linux_resources_pids *pids;
   runtime_spec_schema_config_linux_resources_memory *memory;
+  runtime_spec_schema_config_linux_resources_cpu *cpu;
 
   if (config == NULL || (manager != CGROUP_MANAGER_FILESYSTEM &&
                          manager != CGROUP_MANAGER_SYSTEMD))
@@ -469,12 +562,17 @@ enum error_code validate_cgroup_config(const oci_config *config,
   memory = config->linux != NULL && config->linux->resources != NULL
                ? config->linux->resources->memory
                : NULL;
-  if (validate_memory(memory))
+  cpu = config->linux != NULL && config->linux->resources != NULL
+            ? config->linux->resources->cpu
+            : NULL;
+  if (validate_memory(memory) || validate_cpu(cpu))
     return ERROR_CGROUP_CONFIG;
   if (pids != NULL &&
       (!pids->limit_present || pids->limit < -1 || path == NULL || *path == '\0'))
     return ERROR_CGROUP_CONFIG;
   if (has_memory_limits(memory) && (path == NULL || *path == '\0'))
+    return ERROR_CGROUP_CONFIG;
+  if (has_cpu_controls(cpu) && (path == NULL || *path == '\0'))
     return ERROR_CGROUP_CONFIG;
   if (manager == CGROUP_MANAGER_SYSTEMD && path != NULL && *path != '\0' &&
       !valid_systemd_cgroup_path(path))

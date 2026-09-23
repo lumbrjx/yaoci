@@ -14,6 +14,10 @@ DOCKER_TEST_MEMORY ?= 67108864
 DOCKER_TEST_MEMORY_RESERVATION ?= 33554432
 DOCKER_TEST_MEMORY_SWAP_TOTAL ?= 100663296
 DOCKER_TEST_SWAP ?= 33554432
+DOCKER_TEST_CPU_SHARES ?= 512
+DOCKER_TEST_CPU_WEIGHT ?= 59
+DOCKER_TEST_CPUS ?= 0.5
+DOCKER_TEST_CPU_MAX ?= 50000 100000
 DOCKER_TEST_TIMEOUT ?= 30
 DOCKER_CLEANUP_TIMEOUT ?= 10
 TIMEOUT      ?= timeout
@@ -36,7 +40,7 @@ CPPFLAGS     := -D_GNU_SOURCE -Iinclude -Isrc -MMD -MP $(OCISPEC_CFLAGS) $(SYSTE
 LINT_CPPFLAGS := $(filter-out -MMD -MP,$(CPPFLAGS))
 CFLAGS       ?= -std=c11 -Wall -Wextra -Wpedantic -Werror -g -O0
 LDFLAGS      ?=
-LDLIBS       ?= $(OCISPEC_LIBS) $(SYSTEMD_LIBS) $(SECCOMP_LIBS)
+LDLIBS       ?= $(OCISPEC_LIBS) $(SYSTEMD_LIBS) $(SECCOMP_LIBS) -lm
 
 APP_SRC      := $(shell find src -type f -name '*.c')
 CORE_SRC     := $(filter-out src/main.c,$(APP_SRC))
@@ -209,6 +213,8 @@ docker-test: docker-runtime-setup
 	  --memory='$(DOCKER_TEST_MEMORY)' \
 	  --memory-reservation='$(DOCKER_TEST_MEMORY_RESERVATION)' \
 	  --memory-swap='$(DOCKER_TEST_MEMORY_SWAP_TOTAL)' \
+	  --cpu-shares='$(DOCKER_TEST_CPU_SHARES)' \
+	  --cpus='$(DOCKER_TEST_CPUS)' \
 	  '$(DOCKER_IMAGE)' \
 	  '$(DOCKER_TEST_PROGRAM)' sh -c \
 	  'test -f /etc/alpine-release && echo $(DOCKER_TEST_MARKER) && exec /bin/busybox sleep 30' \
@@ -252,6 +258,13 @@ docker-test: docker-runtime-setup
 	   test "$$(sudo cat "/sys/fs/cgroup$$cgroup_path/memory.swap.max")" != \
 	     '$(DOCKER_TEST_SWAP)'; then \
 	  echo 'yaoci: configured memory limits were not enforced' >&2; \
+	  exit 1; \
+	fi; \
+	if test "$$(sudo cat "/sys/fs/cgroup$$cgroup_path/cpu.weight")" != \
+	     '$(DOCKER_TEST_CPU_WEIGHT)' || \
+	   test "$$(sudo cat "/sys/fs/cgroup$$cgroup_path/cpu.max")" != \
+	     '$(DOCKER_TEST_CPU_MAX)'; then \
+	  echo 'yaoci: configured CPU limits were not enforced' >&2; \
 	  exit 1; \
 	fi; \
 	attempt=0; \

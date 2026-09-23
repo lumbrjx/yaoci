@@ -82,7 +82,22 @@ static bool valid_resources(struct cgroup_resources resources) {
          (!resources.memory_limit_set || resources.memory_limit >= -1) &&
          (!resources.memory_reservation_set ||
           resources.memory_reservation >= -1) &&
-         (!resources.swap_limit_set || resources.swap_limit >= -1);
+         (!resources.swap_limit_set || resources.swap_limit >= -1) &&
+         (!resources.cpu_weight_set ||
+          (resources.cpu_weight >= 1 && resources.cpu_weight <= 10000)) &&
+         (!resources.cpu_quota_set || resources.cpu_quota == -1 ||
+          resources.cpu_quota > 0) &&
+         (!resources.cpu_period_set ||
+          (resources.cpu_period >= 1000 &&
+           resources.cpu_period <= 1000000)) &&
+         (!resources.cpu_burst_set || !resources.cpu_quota_set ||
+          resources.cpu_quota == -1 ||
+          resources.cpu_burst <= (uint64_t)resources.cpu_quota) &&
+         (!resources.cpu_idle_set || resources.cpu_idle == 0 ||
+          resources.cpu_idle == 1) &&
+         (resources.allowed_cpus == NULL || *resources.allowed_cpus != '\0') &&
+         (resources.allowed_memory_nodes == NULL ||
+          *resources.allowed_memory_nodes != '\0');
 }
 
 /** Apply resources which must exist before a process joins the cgroup. */
@@ -90,6 +105,9 @@ static enum error_code apply_resources(struct cgroup_handle *handle) {
   enum error_code error;
 
   error = dp_cgroup_set_memory(handle->storage, &handle->resources);
+  if (error)
+    return error;
+  error = dp_cgroup_set_cpu(handle->storage, &handle->resources);
   if (error)
     return error;
   if (!handle->resources.task_limit_set)
@@ -117,7 +135,14 @@ struct cgroup_handle prepare_cgroup(struct cgroup_settings settings) {
        (settings.resources.task_limit_set ||
         settings.resources.memory_limit_set ||
         settings.resources.memory_reservation_set ||
-        settings.resources.swap_limit_set))) {
+        settings.resources.swap_limit_set ||
+        settings.resources.cpu_weight_set ||
+        settings.resources.cpu_quota_set ||
+        settings.resources.cpu_period_set ||
+        settings.resources.cpu_burst_set ||
+        settings.resources.cpu_idle_set ||
+        settings.resources.allowed_cpus != NULL ||
+        settings.resources.allowed_memory_nodes != NULL))) {
     handle.error = ERROR_CGROUP_CONFIG;
     return handle;
   }
@@ -159,6 +184,9 @@ enum error_code join_cgroup(struct cgroup_handle *handle, pid_t process) {
     handle->storage = dp_cgroup_open(CGROUP_ROOT, handle->identity.path);
     if (handle->storage.error)
       return ERROR_CGROUP_OPEN;
+    handle->error = dp_cgroup_set_cpu(handle->storage, &handle->resources);
+    if (handle->error)
+      return handle->error;
     return dp_cgroup_wait_process(handle->storage, process, 500);
   }
   return dp_cgroup_join(handle->storage, process);

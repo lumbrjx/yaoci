@@ -638,6 +638,72 @@ static void test_cgroup_memory_config(void)
     free_config(config);
 }
 
+/** Normalize OCI CPU controls and reject unsupported or invalid values. */
+static void test_cgroup_cpu_config(void)
+{
+    runtime_spec_schema_config_linux_resources_cpu cpu = {
+        .cpus = "0-1",
+        .mems = "0",
+        .period = 100000,
+        .quota = 50000,
+        .burst = 10000,
+        .shares = 512,
+        .idle = 1,
+        .period_present = 1,
+        .quota_present = 1,
+        .burst_present = 1,
+        .shares_present = 1,
+        .idle_present = 1};
+    runtime_spec_schema_config_linux_resources resources = {.cpu = &cpu};
+    runtime_spec_schema_config_linux linux_config = {
+        .cgroups_path = "system.slice:docker:cpu", .resources = &resources};
+    struct cgroup_settings settings;
+    oci_config *config = NULL;
+
+    assert(load_config("tests/fixtures", &config) == ERROR_NONE);
+    config->linux = &linux_config;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_NONE);
+    settings = config_cgroup(config, CGROUP_MANAGER_SYSTEMD);
+    assert(settings.resources.cpu_weight_set);
+    assert(settings.resources.cpu_weight == 59);
+    assert(settings.resources.cpu_quota == 50000);
+    assert(settings.resources.cpu_period == 100000);
+    assert(settings.resources.cpu_burst == 10000);
+    assert(settings.resources.cpu_idle == 1);
+    assert(strcmp(settings.resources.allowed_cpus, "0-1") == 0);
+    assert(strcmp(settings.resources.allowed_memory_nodes, "0") == 0);
+    cpu.quota = 0;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    cpu.quota = 50000;
+    cpu.period = 999;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    cpu.period = 100000;
+    cpu.burst = 50001;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    cpu.burst = 10000;
+    cpu.idle = 2;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    cpu.idle = 1;
+    cpu.realtime_runtime_present = 1;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    cpu.realtime_runtime_present = 0;
+    cpu.cpus = "0/a";
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    cpu.cpus = "0-1";
+    linux_config.cgroups_path = "";
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    config->linux = NULL;
+    free_config(config);
+}
+
 static void test_rootfs_cannot_escape_bundle(void)
 {
     char rootfs[PATH_MAX];
@@ -1074,6 +1140,7 @@ void test_basic_suite(void)
     test_path_rule_config();
     test_cgroup_config_is_borrowed_and_validated();
     test_cgroup_memory_config();
+    test_cgroup_cpu_config();
     test_rootfs_cannot_escape_bundle();
     test_incomplete_config_is_rejected();
     test_config_symlink_is_rejected();

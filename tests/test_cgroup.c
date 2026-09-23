@@ -145,6 +145,12 @@ static void test_filesystem_cgroup_lifecycle(void) {
   char memory_limit[PATH_MAX];
   char memory_reservation[PATH_MAX];
   char swap_limit[PATH_MAX];
+  char cpu_weight[PATH_MAX];
+  char cpu_bandwidth[PATH_MAX];
+  char cpu_burst[PATH_MAX];
+  char cpu_idle[PATH_MAX];
+  char allowed_cpus[PATH_MAX];
+  char allowed_memory_nodes[PATH_MAX];
   char processes[PATH_MAX];
   struct dp_cgroup cgroup;
   struct dp_cgroup existing;
@@ -155,6 +161,19 @@ static void test_filesystem_cgroup_lifecycle(void) {
       .memory_limit_set = true,
       .memory_reservation_set = true,
       .swap_limit_set = true};
+  struct cgroup_resources cpu = {
+      .cpu_weight = 59,
+      .cpu_quota = 50000,
+      .cpu_period = 100000,
+      .cpu_burst = 10000,
+      .cpu_idle = 1,
+      .allowed_cpus = "0-1",
+      .allowed_memory_nodes = "0",
+      .cpu_weight_set = true,
+      .cpu_quota_set = true,
+      .cpu_period_set = true,
+      .cpu_burst_set = true,
+      .cpu_idle_set = true};
   struct stat metadata;
 
   assert(mkdtemp(temporary_root) != NULL);
@@ -173,6 +192,17 @@ static void test_filesystem_cgroup_lifecycle(void) {
                   "%s/memory.low", directory) > 0);
   assert(snprintf(swap_limit, sizeof(swap_limit), "%s/memory.swap.max",
                   directory) > 0);
+  assert(snprintf(cpu_weight, sizeof(cpu_weight), "%s/cpu.weight", directory) >
+         0);
+  assert(snprintf(cpu_bandwidth, sizeof(cpu_bandwidth), "%s/cpu.max",
+                  directory) > 0);
+  assert(snprintf(cpu_burst, sizeof(cpu_burst), "%s/cpu.max.burst", directory) >
+         0);
+  assert(snprintf(cpu_idle, sizeof(cpu_idle), "%s/cpu.idle", directory) > 0);
+  assert(snprintf(allowed_cpus, sizeof(allowed_cpus), "%s/cpuset.cpus",
+                  directory) > 0);
+  assert(snprintf(allowed_memory_nodes, sizeof(allowed_memory_nodes),
+                  "%s/cpuset.mems", directory) > 0);
   create_control_file(controllers);
   cgroup = dp_cgroup_prepare(temporary_root, "/yaoci/container/");
   assert(cgroup.error == ERROR_NONE);
@@ -201,6 +231,23 @@ static void test_filesystem_cgroup_lifecycle(void) {
   assert_control_value(memory_limit, "max");
   assert_control_value(memory_reservation, "max");
   assert_control_value(swap_limit, "max");
+  assert(dp_cgroup_set_cpu(cgroup, &cpu) == ERROR_CGROUP_RESOURCES);
+  create_control_file(cpu_weight);
+  create_control_file(cpu_bandwidth);
+  create_control_file(cpu_burst);
+  create_control_file(cpu_idle);
+  create_control_file(allowed_cpus);
+  create_control_file(allowed_memory_nodes);
+  assert(dp_cgroup_set_cpu(cgroup, &cpu) == ERROR_NONE);
+  assert_control_value(cpu_weight, "59");
+  assert_control_value(cpu_bandwidth, "50000 100000");
+  assert_control_value(cpu_burst, "10000");
+  assert_control_value(cpu_idle, "1");
+  assert_control_value(allowed_cpus, "0-1");
+  assert_control_value(allowed_memory_nodes, "0");
+  cpu.cpu_quota = -1;
+  assert(dp_cgroup_set_cpu(cgroup, &cpu) == ERROR_NONE);
+  assert_control_value(cpu_bandwidth, "max 100000");
   assert(dp_cgroup_has_process(cgroup, getpid()) == ERROR_CGROUP_VERIFY);
   create_control_file(processes);
   assert(dp_cgroup_has_process(cgroup, getpid()) == ERROR_CGROUP_MEMBERSHIP);
@@ -213,6 +260,12 @@ static void test_filesystem_cgroup_lifecycle(void) {
   assert(existing.error == ERROR_NONE);
   assert(!existing.created);
   dp_cgroup_close(existing);
+  assert(unlink(allowed_memory_nodes) == 0);
+  assert(unlink(allowed_cpus) == 0);
+  assert(unlink(cpu_idle) == 0);
+  assert(unlink(cpu_burst) == 0);
+  assert(unlink(cpu_bandwidth) == 0);
+  assert(unlink(cpu_weight) == 0);
   assert(unlink(swap_limit) == 0);
   assert(unlink(memory_reservation) == 0);
   assert(unlink(memory_limit) == 0);
@@ -251,9 +304,11 @@ static void test_systemd_scope_identity(void) {
       .resources = {.task_limit = 7,
                     .memory_limit = 64,
                     .swap_limit = 32,
+                    .cpu_weight = 59,
                     .task_limit_set = true,
                     .memory_limit_set = true,
-                    .swap_limit_set = true}});
+                    .swap_limit_set = true,
+                    .cpu_weight_set = true}});
 
   assert(handle.error == ERROR_NONE);
   assert(strcmp(handle.slice, "system.slice") == 0);
@@ -264,6 +319,7 @@ static void test_systemd_scope_identity(void) {
   assert(handle.resources.task_limit == 7);
   assert(handle.resources.memory_limit == 64);
   assert(handle.resources.swap_limit == 32);
+  assert(handle.resources.cpu_weight == 59);
 
   handle = prepare_cgroup((struct cgroup_settings){
       .path = ":yaoci:container", .manager = CGROUP_MANAGER_SYSTEMD});
@@ -291,6 +347,12 @@ static void test_systemd_scope_identity(void) {
       .path = "system.slice:yaoci:container",
       .manager = CGROUP_MANAGER_SYSTEMD,
       .resources = {.memory_limit = -2, .memory_limit_set = true}});
+  assert(handle.error == ERROR_CGROUP_CONFIG);
+
+  handle = prepare_cgroup((struct cgroup_settings){
+      .path = "system.slice:yaoci:container",
+      .manager = CGROUP_MANAGER_SYSTEMD,
+      .resources = {.cpu_weight = 10001, .cpu_weight_set = true}});
   assert(handle.error == ERROR_CGROUP_CONFIG);
 }
 

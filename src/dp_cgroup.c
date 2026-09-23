@@ -166,16 +166,34 @@ struct dp_cgroup dp_cgroup_open(const char *root, const char *path) {
   return result;
 }
 
+/** Replace one cgroup-v2 control with a complete validated value. */
+static enum error_code write_control(struct dp_cgroup cgroup, const char *name,
+                                     const char *value, size_t length) {
+  struct dp_fd_io written;
+  enum error_code error = ERROR_NONE;
+  int descriptor;
+
+  if (cgroup.directory < 0 || name == NULL || value == NULL || length == 0)
+    return ERROR_INVALID_ARGUMENT;
+  descriptor = openat(cgroup.directory, name,
+                      O_WRONLY | O_TRUNC | O_CLOEXEC | O_NOFOLLOW);
+  if (descriptor == -1)
+    return ERROR_CGROUP_RESOURCES;
+  written = dp_write(descriptor, value, length);
+  if (written.error || written.size != length)
+    error = ERROR_CGROUP_RESOURCES;
+  if (close(descriptor) == -1 && !error)
+    error = ERROR_CGROUP_RESOURCES;
+  return error;
+}
+
 /** Write one cgroup-v2 byte or task limit using numeric or max syntax. */
 static enum error_code write_limit(struct dp_cgroup cgroup, const char *name,
                                    int64_t limit) {
   char value[32];
-  struct dp_fd_io written;
-  enum error_code error = ERROR_NONE;
-  int descriptor;
   int length;
 
-  if (cgroup.directory < 0 || name == NULL || limit < -1)
+  if (limit < -1)
     return ERROR_INVALID_ARGUMENT;
   if (limit == -1)
     length = snprintf(value, sizeof(value), "max");
@@ -183,16 +201,18 @@ static enum error_code write_limit(struct dp_cgroup cgroup, const char *name,
     length = snprintf(value, sizeof(value), "%" PRId64, limit);
   if (length < 0 || (size_t)length >= sizeof(value))
     return ERROR_CGROUP_RESOURCES;
-  descriptor = openat(cgroup.directory, name,
-                      O_WRONLY | O_TRUNC | O_CLOEXEC | O_NOFOLLOW);
-  if (descriptor == -1)
+  return write_control(cgroup, name, value, (size_t)length);
+}
+
+/** Write one unsigned cgroup-v2 control value. */
+static enum error_code write_unsigned(struct dp_cgroup cgroup,
+                                      const char *name, uint64_t value) {
+  char text[32];
+  int length = snprintf(text, sizeof(text), "%" PRIu64, value);
+
+  if (length < 0 || (size_t)length >= sizeof(text))
     return ERROR_CGROUP_RESOURCES;
-  written = dp_write(descriptor, value, (size_t)length);
-  if (written.error || written.size != (size_t)length)
-    error = ERROR_CGROUP_RESOURCES;
-  if (close(descriptor) == -1 && !error)
-    error = ERROR_CGROUP_RESOURCES;
-  return error;
+  return write_control(cgroup, name, text, (size_t)length);
 }
 
 /** Write the OCI task limit to pids.max. */
@@ -216,6 +236,75 @@ dp_cgroup_set_memory(struct dp_cgroup cgroup,
     error = write_limit(cgroup, "memory.max", resources->memory_limit);
   if (!error && resources->swap_limit_set)
     error = write_limit(cgroup, "memory.swap.max", resources->swap_limit);
+  return error;
+}
+
+/** Write cpu.max using OCI's quota and the default or requested period. */
+static enum error_code set_cpu_bandwidth(
+    struct dp_cgroup cgroup, const struct cgroup_resources *resources) {
+  const uint64_t default_period = 100000;
+  uint64_t period = resources->cpu_period_set ? resources->cpu_period
+                                               : default_period;
+  char value[64];
+  int length;
+
+  if (!resources->cpu_quota_set && !resources->cpu_period_set)
+    return ERROR_NONE;
+  if (resources->cpu_quota_set && resources->cpu_quota != -1)
+    length = snprintf(value, sizeof(value), "%" PRId64 " %" PRIu64,
+                      resources->cpu_quota, period);
+  else
+    length = snprintf(value, sizeof(value), "max %" PRIu64, period);
+  if (length < 0 || (size_t)length >= sizeof(value))
+    return ERROR_CGROUP_RESOURCES;
+  return write_control(cgroup, "cpu.max", value, (size_t)length);
+}
+
+/** Validate backend-independent CPU values before touching the cgroup. */
+static bool valid_cpu_resources(const struct cgroup_resources *resources) {
+  return (!resources->cpu_weight_set ||
+          (resources->cpu_weight >= 1 && resources->cpu_weight <= 10000)) &&
+         (!resources->cpu_quota_set || resources->cpu_quota == -1 ||
+          resources->cpu_quota > 0) &&
+         (!resources->cpu_period_set ||
+          (resources->cpu_period >= 1000 &&
+           resources->cpu_period <= 1000000)) &&
+         (!resources->cpu_burst_set || !resources->cpu_quota_set ||
+          resources->cpu_quota == -1 ||
+          resources->cpu_burst <= (uint64_t)resources->cpu_quota) &&
+         (!resources->cpu_idle_set || resources->cpu_idle == 0 ||
+          resources->cpu_idle == 1) &&
+         (resources->allowed_cpus == NULL ||
+          *resources->allowed_cpus != '\0') &&
+         (resources->allowed_memory_nodes == NULL ||
+          *resources->allowed_memory_nodes != '\0');
+}
+
+/** Apply configured cgroup-v2 CPU controls in dependency-safe order. */
+enum error_code
+dp_cgroup_set_cpu(struct dp_cgroup cgroup,
+                  const struct cgroup_resources *resources) {
+  enum error_code error = ERROR_NONE;
+
+  if (cgroup.directory < 0 || resources == NULL)
+    return ERROR_INVALID_ARGUMENT;
+  if (!valid_cpu_resources(resources))
+    return ERROR_CGROUP_CONFIG;
+  if (resources->allowed_memory_nodes != NULL)
+    error = write_control(cgroup, "cpuset.mems",
+                          resources->allowed_memory_nodes,
+                          strlen(resources->allowed_memory_nodes));
+  if (!error && resources->allowed_cpus != NULL)
+    error = write_control(cgroup, "cpuset.cpus", resources->allowed_cpus,
+                          strlen(resources->allowed_cpus));
+  if (!error && resources->cpu_weight_set)
+    error = write_unsigned(cgroup, "cpu.weight", resources->cpu_weight);
+  if (!error)
+    error = set_cpu_bandwidth(cgroup, resources);
+  if (!error && resources->cpu_burst_set)
+    error = write_unsigned(cgroup, "cpu.max.burst", resources->cpu_burst);
+  if (!error && resources->cpu_idle_set)
+    error = write_limit(cgroup, "cpu.idle", resources->cpu_idle);
   return error;
 }
 

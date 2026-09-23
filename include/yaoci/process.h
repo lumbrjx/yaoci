@@ -107,10 +107,22 @@ struct cgroup_resources {
   int64_t memory_limit;
   int64_t memory_reservation;
   int64_t swap_limit;
+  uint64_t cpu_weight;
+  int64_t cpu_quota;
+  uint64_t cpu_period;
+  uint64_t cpu_burst;
+  int64_t cpu_idle;
+  const char *allowed_cpus;
+  const char *allowed_memory_nodes;
   bool task_limit_set;
   bool memory_limit_set;
   bool memory_reservation_set;
   bool swap_limit_set;
+  bool cpu_weight_set;
+  bool cpu_quota_set;
+  bool cpu_period_set;
+  bool cpu_burst_set;
+  bool cpu_idle_set;
 };
 
 /** Borrowed cgroup location and the backend that interprets it. */
