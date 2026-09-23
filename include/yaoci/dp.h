@@ -281,6 +281,11 @@ struct dp_cgroup dp_cgroup_open(const char *root, const char *path);
 enum error_code dp_cgroup_set_task_limit(struct dp_cgroup cgroup,
                                          int64_t limit);
 
+/** Apply hard, reservation, and swap memory limits to a cgroup. */
+enum error_code
+dp_cgroup_set_memory(struct dp_cgroup cgroup,
+                     const struct cgroup_resources *resources);
+
 /** Move a process into a prepared cgroup and verify its membership. */
 enum error_code dp_cgroup_join(struct dp_cgroup cgroup, pid_t process);
 

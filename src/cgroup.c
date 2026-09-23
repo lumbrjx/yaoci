@@ -78,11 +78,20 @@ static enum error_code set_cgroup_path(struct cgroup_identity *identity,
 
 /** Return whether every requested resource has a kernel representation. */
 static bool valid_resources(struct cgroup_resources resources) {
-  return !resources.task_limit_set || resources.task_limit >= -1;
+  return (!resources.task_limit_set || resources.task_limit >= -1) &&
+         (!resources.memory_limit_set || resources.memory_limit >= -1) &&
+         (!resources.memory_reservation_set ||
+          resources.memory_reservation >= -1) &&
+         (!resources.swap_limit_set || resources.swap_limit >= -1);
 }
 
 /** Apply resources which must exist before a process joins the cgroup. */
 static enum error_code apply_resources(struct cgroup_handle *handle) {
+  enum error_code error;
+
+  error = dp_cgroup_set_memory(handle->storage, &handle->resources);
+  if (error)
+    return error;
   if (!handle->resources.task_limit_set)
     return ERROR_NONE;
   return dp_cgroup_set_task_limit(handle->storage,
@@ -104,7 +113,11 @@ struct cgroup_handle prepare_cgroup(struct cgroup_settings settings) {
 
   handle.identity.manager = settings.manager;
   if (!valid_resources(settings.resources) ||
-      (settings.path == NULL && settings.resources.task_limit_set)) {
+      (settings.path == NULL &&
+       (settings.resources.task_limit_set ||
+        settings.resources.memory_limit_set ||
+        settings.resources.memory_reservation_set ||
+        settings.resources.swap_limit_set))) {
     handle.error = ERROR_CGROUP_CONFIG;
     return handle;
   }

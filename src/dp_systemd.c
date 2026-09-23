@@ -165,13 +165,32 @@ static int append_unsigned_property(sd_bus_message *message, const char *name,
 /** Append cgroup controls translated into systemd scope properties. */
 static int append_resources(sd_bus_message *message,
                             const struct cgroup_resources *resources) {
-  uint64_t limit;
+  int result = 0;
 
-  if (resources == NULL || !resources->task_limit_set)
+  if (resources == NULL)
     return 0;
-  limit = resources->task_limit == -1 ? UINT64_MAX
-                                       : (uint64_t)resources->task_limit;
-  return append_unsigned_property(message, "TasksMax", limit);
+  if (resources->memory_reservation_set)
+    result = append_unsigned_property(
+        message, "MemoryLow",
+        resources->memory_reservation == -1
+            ? UINT64_MAX
+            : (uint64_t)resources->memory_reservation);
+  if (result >= 0 && resources->memory_limit_set)
+    result = append_unsigned_property(
+        message, "MemoryMax",
+        resources->memory_limit == -1 ? UINT64_MAX
+                                       : (uint64_t)resources->memory_limit);
+  if (result >= 0 && resources->swap_limit_set)
+    result = append_unsigned_property(
+        message, "MemorySwapMax",
+        resources->swap_limit == -1 ? UINT64_MAX
+                                     : (uint64_t)resources->swap_limit);
+  if (result >= 0 && resources->task_limit_set)
+    result = append_unsigned_property(
+        message, "TasksMax",
+        resources->task_limit == -1 ? UINT64_MAX
+                                     : (uint64_t)resources->task_limit);
+  return result;
 }
 
 /** Append the initial process list to a transient scope request. */
@@ -356,7 +375,13 @@ struct dp_systemd_scope dp_systemd_scope_start(const char *unit,
   if (unit == NULL || *unit == '\0' || slice == NULL || *slice == '\0' ||
       process <= 0 || (uint64_t)process > UINT32_MAX ||
       (resources != NULL && resources->task_limit_set &&
-       resources->task_limit < -1)) {
+       resources->task_limit < -1) ||
+      (resources != NULL && resources->memory_limit_set &&
+       resources->memory_limit < -1) ||
+      (resources != NULL && resources->memory_reservation_set &&
+       resources->memory_reservation < -1) ||
+      (resources != NULL && resources->swap_limit_set &&
+       resources->swap_limit < -1)) {
     result.error = ERROR_INVALID_ARGUMENT;
     return result;
   }

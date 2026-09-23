@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "yaoci/dp.h"
+#include "yaoci/process.h"
 
 #define CGROUP_PROCESSES "cgroup.procs"
 #define CGROUP_TASK_LIMIT "pids.max"
@@ -165,16 +166,16 @@ struct dp_cgroup dp_cgroup_open(const char *root, const char *path) {
   return result;
 }
 
-/** Write the OCI task limit using cgroup-v2's numeric or max syntax. */
-enum error_code dp_cgroup_set_task_limit(struct dp_cgroup cgroup,
-                                         int64_t limit) {
+/** Write one cgroup-v2 byte or task limit using numeric or max syntax. */
+static enum error_code write_limit(struct dp_cgroup cgroup, const char *name,
+                                   int64_t limit) {
   char value[32];
   struct dp_fd_io written;
   enum error_code error = ERROR_NONE;
   int descriptor;
   int length;
 
-  if (cgroup.directory < 0 || limit < -1)
+  if (cgroup.directory < 0 || name == NULL || limit < -1)
     return ERROR_INVALID_ARGUMENT;
   if (limit == -1)
     length = snprintf(value, sizeof(value), "max");
@@ -182,7 +183,7 @@ enum error_code dp_cgroup_set_task_limit(struct dp_cgroup cgroup,
     length = snprintf(value, sizeof(value), "%" PRId64, limit);
   if (length < 0 || (size_t)length >= sizeof(value))
     return ERROR_CGROUP_RESOURCES;
-  descriptor = openat(cgroup.directory, CGROUP_TASK_LIMIT,
+  descriptor = openat(cgroup.directory, name,
                       O_WRONLY | O_TRUNC | O_CLOEXEC | O_NOFOLLOW);
   if (descriptor == -1)
     return ERROR_CGROUP_RESOURCES;
@@ -191,6 +192,30 @@ enum error_code dp_cgroup_set_task_limit(struct dp_cgroup cgroup,
     error = ERROR_CGROUP_RESOURCES;
   if (close(descriptor) == -1 && !error)
     error = ERROR_CGROUP_RESOURCES;
+  return error;
+}
+
+/** Write the OCI task limit to pids.max. */
+enum error_code dp_cgroup_set_task_limit(struct dp_cgroup cgroup,
+                                         int64_t limit) {
+  return write_limit(cgroup, CGROUP_TASK_LIMIT, limit);
+}
+
+/** Apply configured cgroup-v2 memory controls in a stable order. */
+enum error_code
+dp_cgroup_set_memory(struct dp_cgroup cgroup,
+                     const struct cgroup_resources *resources) {
+  enum error_code error = ERROR_NONE;
+
+  if (cgroup.directory < 0 || resources == NULL)
+    return ERROR_INVALID_ARGUMENT;
+  if (resources->memory_reservation_set)
+    error = write_limit(cgroup, "memory.low",
+                        resources->memory_reservation);
+  if (!error && resources->memory_limit_set)
+    error = write_limit(cgroup, "memory.max", resources->memory_limit);
+  if (!error && resources->swap_limit_set)
+    error = write_limit(cgroup, "memory.swap.max", resources->swap_limit);
   return error;
 }
 

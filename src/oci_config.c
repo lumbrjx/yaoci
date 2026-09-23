@@ -389,10 +389,75 @@ static bool valid_systemd_cgroup_path(const char *path) {
   return separators == 2;
 }
 
+/** Return whether a memory object requests a cgroup-v2 limit. */
+static bool has_memory_limits(
+    const runtime_spec_schema_config_linux_resources_memory *memory) {
+  return memory != NULL &&
+         (memory->limit_present || memory->reservation_present ||
+          memory->swap_present);
+}
+
+/** Validate memory values and reject unsupported legacy controls. */
+static enum error_code validate_memory(
+    const runtime_spec_schema_config_linux_resources_memory *memory) {
+  if (memory == NULL)
+    return ERROR_NONE;
+  if ((memory->limit_present && memory->limit < -1) ||
+      (memory->reservation_present && memory->reservation < -1) ||
+      (memory->swap_present && memory->swap < -1))
+    return ERROR_CGROUP_CONFIG;
+  if (memory->swap_present && memory->swap != -1 &&
+      (!memory->limit_present ||
+       (memory->limit >= 0 && memory->swap < memory->limit)))
+    return ERROR_CGROUP_CONFIG;
+  if (memory->kernel_present || memory->kernel_tcp_present ||
+      memory->swappiness_present ||
+      (memory->disable_oom_killer_present && memory->disable_oom_killer) ||
+      (memory->use_hierarchy_present && !memory->use_hierarchy) ||
+      (memory->check_before_update_present && memory->check_before_update))
+    return ERROR_CGROUP_CONFIG;
+  return ERROR_NONE;
+}
+
+/** Translate OCI's combined memory-plus-swap limit for cgroup v2. */
+static int64_t swap_limit(
+    const runtime_spec_schema_config_linux_resources_memory *memory) {
+  if (memory->swap == -1 || !memory->limit_present || memory->limit == -1)
+    return memory->swap;
+  return memory->swap - memory->limit;
+}
+
+/** Translate OCI resource fields into backend-independent cgroup settings. */
+static struct cgroup_resources config_cgroup_resources(const oci_config *config) {
+  struct cgroup_resources result = {0};
+  runtime_spec_schema_config_linux_resources *resources;
+  runtime_spec_schema_config_linux_resources_memory *memory;
+
+  if (config == NULL || config->linux == NULL ||
+      config->linux->resources == NULL)
+    return result;
+  resources = config->linux->resources;
+  if (resources->pids != NULL) {
+    result.task_limit = resources->pids->limit;
+    result.task_limit_set = resources->pids->limit_present;
+  }
+  memory = resources->memory;
+  if (memory == NULL)
+    return result;
+  result.memory_limit = memory->limit;
+  result.memory_limit_set = memory->limit_present;
+  result.memory_reservation = memory->reservation;
+  result.memory_reservation_set = memory->reservation_present;
+  result.swap_limit = memory->swap_present ? swap_limit(memory) : 0;
+  result.swap_limit_set = memory->swap_present;
+  return result;
+}
+
 enum error_code validate_cgroup_config(const oci_config *config,
                                        enum cgroup_manager manager) {
   const char *path;
   runtime_spec_schema_config_linux_resources_pids *pids;
+  runtime_spec_schema_config_linux_resources_memory *memory;
 
   if (config == NULL || (manager != CGROUP_MANAGER_FILESYSTEM &&
                          manager != CGROUP_MANAGER_SYSTEMD))
@@ -401,8 +466,15 @@ enum error_code validate_cgroup_config(const oci_config *config,
   pids = config->linux != NULL && config->linux->resources != NULL
              ? config->linux->resources->pids
              : NULL;
+  memory = config->linux != NULL && config->linux->resources != NULL
+               ? config->linux->resources->memory
+               : NULL;
+  if (validate_memory(memory))
+    return ERROR_CGROUP_CONFIG;
   if (pids != NULL &&
       (!pids->limit_present || pids->limit < -1 || path == NULL || *path == '\0'))
+    return ERROR_CGROUP_CONFIG;
+  if (has_memory_limits(memory) && (path == NULL || *path == '\0'))
     return ERROR_CGROUP_CONFIG;
   if (manager == CGROUP_MANAGER_SYSTEMD && path != NULL && *path != '\0' &&
       !valid_systemd_cgroup_path(path))
@@ -418,13 +490,7 @@ struct cgroup_settings config_cgroup(const oci_config *config,
       config->linux->cgroups_path != NULL &&
       config->linux->cgroups_path[0] != '\0')
     settings.path = config->linux->cgroups_path;
-  if (config != NULL && config->linux != NULL &&
-      config->linux->resources != NULL &&
-      config->linux->resources->pids != NULL) {
-    settings.resources.task_limit = config->linux->resources->pids->limit;
-    settings.resources.task_limit_set =
-        config->linux->resources->pids->limit_present;
-  }
+  settings.resources = config_cgroup_resources(config);
   return settings;
 }
 

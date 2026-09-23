@@ -585,6 +585,59 @@ static void test_cgroup_config_is_borrowed_and_validated(void)
     free_config(config);
 }
 
+/** Translate OCI memory-plus-swap values into cgroup-v2 limits. */
+static void test_cgroup_memory_config(void)
+{
+    runtime_spec_schema_config_linux_resources_memory memory = {
+        .limit = 64,
+        .reservation = 32,
+        .swap = 96,
+        .limit_present = 1,
+        .reservation_present = 1,
+        .swap_present = 1};
+    runtime_spec_schema_config_linux_resources resources = {
+        .memory = &memory};
+    runtime_spec_schema_config_linux linux_config = {
+        .cgroups_path = "system.slice:docker:memory",
+        .resources = &resources};
+    struct cgroup_settings settings;
+    oci_config *config = NULL;
+
+    assert(load_config("tests/fixtures", &config) == ERROR_NONE);
+    config->linux = &linux_config;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_NONE);
+    settings = config_cgroup(config, CGROUP_MANAGER_SYSTEMD);
+    assert(settings.resources.memory_limit_set);
+    assert(settings.resources.memory_limit == 64);
+    assert(settings.resources.memory_reservation_set);
+    assert(settings.resources.memory_reservation == 32);
+    assert(settings.resources.swap_limit_set);
+    assert(settings.resources.swap_limit == 32);
+    memory.swap = 63;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    memory.swap = -1;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_NONE);
+    assert(config_cgroup(config, CGROUP_MANAGER_SYSTEMD)
+               .resources.swap_limit == -1);
+    memory.swap = 96;
+    memory.limit_present = 0;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    memory.limit_present = 1;
+    memory.swappiness_present = 1;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    memory.swappiness_present = 0;
+    linux_config.cgroups_path = "";
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    config->linux = NULL;
+    free_config(config);
+}
+
 static void test_rootfs_cannot_escape_bundle(void)
 {
     char rootfs[PATH_MAX];
@@ -1020,6 +1073,7 @@ void test_basic_suite(void)
     test_seccomp_data_plane();
     test_path_rule_config();
     test_cgroup_config_is_borrowed_and_validated();
+    test_cgroup_memory_config();
     test_rootfs_cannot_escape_bundle();
     test_incomplete_config_is_rejected();
     test_config_symlink_is_rejected();

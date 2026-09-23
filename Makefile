@@ -10,6 +10,10 @@ DOCKER_TEST_NAME ?= yaoci-integration-test
 DOCKER_TEST_PROGRAM ?= /bin/busybox
 DOCKER_TEST_MARKER ?= yaoci-docker-ok
 DOCKER_TEST_PIDS ?= 16
+DOCKER_TEST_MEMORY ?= 67108864
+DOCKER_TEST_MEMORY_RESERVATION ?= 33554432
+DOCKER_TEST_MEMORY_SWAP_TOTAL ?= 100663296
+DOCKER_TEST_SWAP ?= 33554432
 DOCKER_TEST_TIMEOUT ?= 30
 DOCKER_CLEANUP_TIMEOUT ?= 10
 TIMEOUT      ?= timeout
@@ -202,6 +206,9 @@ docker-test: docker-runtime-setup
 	owns_container=1; \
 	if ! $(TIMEOUT) "$$test_timeout" $(DOCKER) run --detach --name "$$name" \
 	  --runtime='$(DOCKER_RUNTIME)' --pids-limit='$(DOCKER_TEST_PIDS)' \
+	  --memory='$(DOCKER_TEST_MEMORY)' \
+	  --memory-reservation='$(DOCKER_TEST_MEMORY_RESERVATION)' \
+	  --memory-swap='$(DOCKER_TEST_MEMORY_SWAP_TOTAL)' \
 	  '$(DOCKER_IMAGE)' \
 	  '$(DOCKER_TEST_PROGRAM)' sh -c \
 	  'test -f /etc/alpine-release && echo $(DOCKER_TEST_MARKER) && exec /bin/busybox sleep 30' \
@@ -236,6 +243,15 @@ docker-test: docker-runtime-setup
 	   test "$$(sudo cat "/sys/fs/cgroup$$cgroup_path/pids.max")" != \
 	     '$(DOCKER_TEST_PIDS)'; then \
 	  echo 'yaoci: configured PID limit was not enforced' >&2; \
+	  exit 1; \
+	fi; \
+	if test "$$(sudo cat "/sys/fs/cgroup$$cgroup_path/memory.max")" != \
+	     '$(DOCKER_TEST_MEMORY)' || \
+	   test "$$(sudo cat "/sys/fs/cgroup$$cgroup_path/memory.low")" != \
+	     '$(DOCKER_TEST_MEMORY_RESERVATION)' || \
+	   test "$$(sudo cat "/sys/fs/cgroup$$cgroup_path/memory.swap.max")" != \
+	     '$(DOCKER_TEST_SWAP)'; then \
+	  echo 'yaoci: configured memory limits were not enforced' >&2; \
 	  exit 1; \
 	fi; \
 	attempt=0; \

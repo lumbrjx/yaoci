@@ -104,7 +104,13 @@ enum cgroup_manager {
 /** Resource controls applied to every task in a container cgroup. */
 struct cgroup_resources {
   int64_t task_limit;
+  int64_t memory_limit;
+  int64_t memory_reservation;
+  int64_t swap_limit;
   bool task_limit_set;
+  bool memory_limit_set;
+  bool memory_reservation_set;
+  bool swap_limit_set;
 };
 
 /** Borrowed cgroup location and the backend that interprets it. */
