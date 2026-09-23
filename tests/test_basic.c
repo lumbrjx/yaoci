@@ -9,6 +9,7 @@
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -400,6 +401,104 @@ static void test_capability_config(void)
     source.ambient = names;
     config->process->capabilities = NULL;
     free_config(config);
+}
+
+/** Translate a valid seccomp profile and reject unsupported policies. */
+static void test_seccomp_config(void)
+{
+    char *names[] = {"getpgid"};
+    runtime_spec_schema_defs_linux_syscall_arg argument = {
+        .index = 0,
+        .value = 0,
+        .op = "SCMP_CMP_EQ",
+        .index_present = 1,
+        .value_present = 1};
+    runtime_spec_schema_defs_linux_syscall_arg *arguments[] = {&argument};
+    runtime_spec_schema_defs_linux_syscall rule = {
+        .names = names,
+        .names_len = 1,
+        .action = "SCMP_ACT_ERRNO",
+        .errno_ret = EACCES,
+        .args = arguments,
+        .args_len = 1,
+        .errno_ret_present = 1};
+    runtime_spec_schema_defs_linux_syscall *rules[] = {&rule};
+    runtime_spec_schema_config_linux_seccomp profile = {
+        .default_action = "SCMP_ACT_ALLOW",
+        .syscalls = rules,
+        .syscalls_len = 1};
+    runtime_spec_schema_config_linux linux_config = {.seccomp = &profile};
+    runtime_spec_schema_config_linux *original_linux;
+    struct process_settings settings;
+    oci_config *config = NULL;
+
+    assert(load_config("tests/fixtures", &config) == ERROR_NONE);
+    original_linux = config->linux;
+    config->linux = &linux_config;
+    assert(validate_config(config) == ERROR_NONE);
+    settings = config_process(config);
+    assert(settings.seccomp.configured);
+    assert(strcmp(settings.seccomp.default_action, "SCMP_ACT_ALLOW") == 0);
+    assert(settings.seccomp.rule_count == 1);
+    assert(settings.seccomp.rules[0].names == names);
+    assert(settings.seccomp.rules[0].argument_count == 1);
+    assert(settings.seccomp.rules[0].arguments[0].index_present);
+    assert(settings.seccomp.rules[0].arguments[0].value_present);
+    argument.value_present = 0;
+    assert(validate_config(config) == ERROR_SECCOMP_CONFIG);
+    argument.value_present = 1;
+    rule.action = "SCMP_ACT_NOTIFY";
+    assert(validate_config(config) == ERROR_SECCOMP_CONFIG);
+    rule.action = "SCMP_ACT_ERRNO";
+    names[0] = "not_a_real_syscall";
+    assert(validate_config(config) == ERROR_SECCOMP_CONFIG);
+    config->linux = original_linux;
+    free_config(config);
+}
+
+/** Install argument-aware seccomp rules in an isolated child process. */
+static void test_seccomp_data_plane(void)
+{
+    char *parent_names[] = {"getppid"};
+    char *group_names[] = {"getpgid"};
+    struct seccomp_settings settings = {
+        .default_action = "SCMP_ACT_ALLOW",
+        .rules = {
+            {.names = parent_names,
+             .name_count = 1,
+             .action = "SCMP_ACT_ERRNO",
+             .errno_value = ENOSYS,
+             .errno_present = true},
+            {.names = group_names,
+             .name_count = 1,
+             .action = "SCMP_ACT_ERRNO",
+             .errno_value = EACCES,
+             .errno_present = true,
+             .arguments = {{.operation = "SCMP_CMP_EQ",
+                            .index = 0,
+                            .value = 0,
+                            .index_present = true,
+                            .value_present = true}},
+             .argument_count = 1}},
+        .rule_count = 2,
+        .configured = true};
+    pid_t child = fork();
+    int status;
+
+    assert(child != -1);
+    if (child == 0) {
+        pid_t self = getpid();
+
+        assert(dp_apply_seccomp(&settings) == ERROR_NONE);
+        errno = 0;
+        assert(syscall(SYS_getppid) == -1 && errno == ENOSYS);
+        errno = 0;
+        assert(syscall(SYS_getpgid, 0) == -1 && errno == EACCES);
+        assert(syscall(SYS_getpgid, self) >= 0);
+        _exit(0);
+    }
+    assert(waitpid(child, &status, 0) == child);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
 /** Borrow valid OCI path rules and reject paths outside the rootfs. */
@@ -895,6 +994,8 @@ void test_basic_suite(void)
     test_process_limit_config();
     test_process_limit_data_plane();
     test_capability_config();
+    test_seccomp_config();
+    test_seccomp_data_plane();
     test_path_rule_config();
     test_cgroup_config_is_borrowed_and_validated();
     test_rootfs_cannot_escape_bundle();

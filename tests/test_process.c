@@ -335,7 +335,7 @@ static void test_process_applies_user_and_groups(void)
     assert(terminate_process(created.process) == ERROR_NONE);
 }
 
-/** Check limits at CREATE and no-new-privileges after START. */
+/** Check limits at CREATE and execution security settings after START. */
 static void test_process_applies_limits_and_privileges(void)
 {
     char *arguments[] = {"/bin/sleep", "30", NULL};
@@ -344,14 +344,17 @@ static void test_process_applies_limits_and_privileges(void)
         .directory = "/",
         .limits = {{"RLIMIT_NOFILE", 64, 128}},
         .limit_count = 1,
-        .no_new_privileges = true};
+        .no_new_privileges = true,
+        .seccomp = {.default_action = "SCMP_ACT_ALLOW",
+                    .configured = true}};
     struct process_request request = {.settings = settings, .rootfs = "/"};
     struct process_result created;
     struct rlimit observed;
     char path[64];
     char line[256];
     FILE *status;
-    bool found = false;
+    bool privilege_found = false;
+    bool seccomp_found = false;
 
     assert(dp_validate_limits(settings.limits, settings.limit_count) ==
            ERROR_NONE);
@@ -377,12 +380,15 @@ static void test_process_applies_limits_and_privileges(void)
     while (fgets(line, sizeof(line), status) != NULL) {
         if (strncmp(line, "NoNewPrivs:", 11) == 0) {
             assert(strtol(line + 11, NULL, 10) == 1);
-            found = true;
-            break;
+            privilege_found = true;
+        } else if (strncmp(line, "Seccomp:", 8) == 0) {
+            assert(strtol(line + 8, NULL, 10) == 2);
+            seccomp_found = true;
         }
     }
     assert(fclose(status) == 0);
-    assert(found);
+    assert(privilege_found);
+    assert(seccomp_found);
     assert(terminate_process(created.process) == ERROR_NONE);
 }
 

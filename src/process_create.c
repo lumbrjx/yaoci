@@ -22,6 +22,8 @@ static enum error_code validate_request(struct process_request request) {
     return ERROR_PROCESS_LIMIT_CONFIG;
   if (dp_validate_capabilities(&settings.capabilities))
     return ERROR_PROCESS_CAPABILITIES_CONFIG;
+  if (dp_validate_seccomp(&settings.seccomp))
+    return ERROR_SECCOMP_CONFIG;
   if (settings.mount_count > PROCESS_MOUNT_MAX ||
       (settings.mount_count != 0 &&
        !(settings.namespaces & DP_NAMESPACE_MOUNT)))

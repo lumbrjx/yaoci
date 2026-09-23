@@ -14,6 +14,7 @@
 struct mount_settings;
 struct process_limit;
 struct process_capabilities;
+struct seccomp_settings;
 
 /** Bounded delivery policy for one platform operation. */
 struct dp_policy {
@@ -365,6 +366,12 @@ enum error_code dp_prepare_capabilities(
 /** Install capability sets after changing UID and before program execution. */
 enum error_code dp_set_capabilities(
     const struct process_capabilities *capabilities);
+
+/** Validate a syscall-filter policy without installing it. */
+enum error_code dp_validate_seccomp(const struct seccomp_settings *settings);
+
+/** Compile and load the syscall filter for the calling child. */
+enum error_code dp_apply_seccomp(const struct seccomp_settings *settings);
 
 /** Create a terminal session and connect its slave to standard I/O. */
 enum error_code dp_attach_terminal(int slave);

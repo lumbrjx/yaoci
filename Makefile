@@ -25,11 +25,13 @@ OCISPEC_CFLAGS ?= $(shell $(PKG_CONFIG) --cflags ocispec 2>/dev/null)
 OCISPEC_LIBS   ?= $(shell $(PKG_CONFIG) --libs ocispec 2>/dev/null)
 SYSTEMD_CFLAGS ?= $(shell $(PKG_CONFIG) --cflags libsystemd 2>/dev/null)
 SYSTEMD_LIBS   ?= $(shell $(PKG_CONFIG) --libs libsystemd 2>/dev/null)
-CPPFLAGS     := -D_GNU_SOURCE -Iinclude -Isrc -MMD -MP $(OCISPEC_CFLAGS) $(SYSTEMD_CFLAGS)
+SECCOMP_CFLAGS ?= $(shell $(PKG_CONFIG) --cflags libseccomp 2>/dev/null)
+SECCOMP_LIBS   ?= $(shell $(PKG_CONFIG) --libs libseccomp 2>/dev/null)
+CPPFLAGS     := -D_GNU_SOURCE -Iinclude -Isrc -MMD -MP $(OCISPEC_CFLAGS) $(SYSTEMD_CFLAGS) $(SECCOMP_CFLAGS)
 LINT_CPPFLAGS := $(filter-out -MMD -MP,$(CPPFLAGS))
 CFLAGS       ?= -std=c11 -Wall -Wextra -Wpedantic -Werror -g -O0
 LDFLAGS      ?=
-LDLIBS       ?= $(OCISPEC_LIBS) $(SYSTEMD_LIBS)
+LDLIBS       ?= $(OCISPEC_LIBS) $(SYSTEMD_LIBS) $(SECCOMP_LIBS)
 
 APP_SRC      := $(shell find src -type f -name '*.c')
 CORE_SRC     := $(filter-out src/main.c,$(APP_SRC))
@@ -42,12 +44,16 @@ DEPS         := $(APP_OBJ:.o=.d) $(TEST_OBJ:.o=.d)
 .DEFAULT_GOAL := build
 .PHONY: all build run test unit-test rootfs-test docker-runtime-setup docker-runtime-restore docker-test check check-boundaries clean debug release asan format lint help
 
-ifeq ($(strip $(OCISPEC_LIBS)$(LDLIBS)),)
+ifeq ($(strip $(OCISPEC_LIBS)),)
 $(error libocispec is required. Install it so that 'pkg-config --libs ocispec' succeeds, or set OCISPEC_CFLAGS and LDLIBS explicitly.)
 endif
 
 ifeq ($(strip $(SYSTEMD_LIBS)),)
 $(error libsystemd is required. Install its development package so that 'pkg-config --libs libsystemd' succeeds.)
+endif
+
+ifeq ($(strip $(SECCOMP_LIBS)),)
+$(error libseccomp is required. Install its development package so that 'pkg-config --libs libseccomp' succeeds.)
 endif
 
 all: build

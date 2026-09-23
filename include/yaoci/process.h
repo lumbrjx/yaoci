@@ -10,6 +10,8 @@
 
 #define PROCESS_MOUNT_MAX 64
 #define PROCESS_LIMIT_MAX 16
+#define PROCESS_SECCOMP_RULE_MAX 128
+#define PROCESS_SECCOMP_ARGUMENT_MAX 6
 #define PROCESS_CGROUP_PATH_MAX 4095
 #define PROCESS_CGROUP_UNIT_MAX 255
 
@@ -54,6 +56,45 @@ struct process_capabilities {
   bool configured;
 };
 
+/** One value comparison applied to a system-call argument. */
+struct seccomp_argument {
+  const char *operation;
+  uint32_t index;
+  uint64_t value;
+  uint64_t value_two;
+  bool index_present;
+  bool value_present;
+  bool value_two_present;
+};
+
+/** One action shared by a borrowed list of syscall names. */
+struct seccomp_rule {
+  char **names;
+  size_t name_count;
+  const char *action;
+  uint32_t errno_value;
+  bool errno_present;
+  struct seccomp_argument arguments[PROCESS_SECCOMP_ARGUMENT_MAX];
+  size_t argument_count;
+};
+
+/** Borrowed OCI seccomp policy translated away from schema-specific types. */
+struct seccomp_settings {
+  const char *default_action;
+  uint32_t default_errno;
+  bool default_errno_present;
+  char **architectures;
+  size_t architecture_count;
+  char **flags;
+  size_t flag_count;
+  const char *listener_path;
+  const char *listener_metadata;
+  struct seccomp_rule rules[PROCESS_SECCOMP_RULE_MAX];
+  size_t rule_count;
+  bool configured;
+  bool oversized;
+};
+
 /** Backend selected to manage one container control group. */
 enum cgroup_manager {
   CGROUP_MANAGER_FILESYSTEM,
@@ -82,6 +123,7 @@ struct process_settings {
   const char *hostname;
   struct user_settings user;
   struct process_capabilities capabilities;
+  struct seccomp_settings seccomp;
   struct mount_settings mounts[PROCESS_MOUNT_MAX];
   size_t mount_count;
   struct process_limit limits[PROCESS_LIMIT_MAX];

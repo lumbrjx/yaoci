@@ -11,7 +11,8 @@ Install [libocispec](https://github.com/containers/libocispec) first. yaoci
 uses its generated OCI-spec parser to load bundle `config.json` files; the
 library must be available as the `ocispec` pkg-config package. The systemd
 development package must also provide the `libsystemd` pkg-config package for
-the native transient-scope cgroup backend.
+the native transient-scope cgroup backend. The libseccomp development package
+must provide the `libseccomp` pkg-config package for syscall-filter support.
 
 ```sh
 git clone https://github.com/containers/libocispec.git

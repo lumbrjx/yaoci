@@ -124,6 +124,65 @@ static struct process_capabilities config_capabilities(
   return result;
 }
 
+/** Borrow and flatten the configured syscall policy into process settings. */
+static struct seccomp_settings config_seccomp(const oci_config *config) {
+  struct seccomp_settings result = {0};
+  runtime_spec_schema_config_linux_seccomp *source;
+  size_t rule_index;
+
+  if (config->linux == NULL || config->linux->seccomp == NULL)
+    return result;
+  source = config->linux->seccomp;
+  result.configured = true;
+  result.default_action = source->default_action;
+  result.default_errno = source->default_errno_ret;
+  result.default_errno_present = source->default_errno_ret_present;
+  result.architectures = source->architectures;
+  result.architecture_count = source->architectures_len;
+  result.flags = source->flags;
+  result.flag_count = source->flags_len;
+  result.listener_path = source->listener_path;
+  result.listener_metadata = source->listener_metadata;
+  result.rule_count = source->syscalls_len;
+  if (result.rule_count > PROCESS_SECCOMP_RULE_MAX) {
+    result.oversized = true;
+    result.rule_count = PROCESS_SECCOMP_RULE_MAX;
+  }
+  for (rule_index = 0; rule_index < result.rule_count; rule_index++) {
+    runtime_spec_schema_defs_linux_syscall *source_rule =
+        source->syscalls != NULL ? source->syscalls[rule_index] : NULL;
+    struct seccomp_rule *rule = &result.rules[rule_index];
+    size_t argument_index;
+
+    if (source_rule == NULL)
+      continue;
+    rule->names = source_rule->names;
+    rule->name_count = source_rule->names_len;
+    rule->action = source_rule->action;
+    rule->errno_value = source_rule->errno_ret;
+    rule->errno_present = source_rule->errno_ret_present;
+    rule->argument_count = source_rule->args_len;
+    if (rule->argument_count > PROCESS_SECCOMP_ARGUMENT_MAX) {
+      result.oversized = true;
+      rule->argument_count = PROCESS_SECCOMP_ARGUMENT_MAX;
+    }
+    for (argument_index = 0; argument_index < rule->argument_count;
+         argument_index++) {
+      runtime_spec_schema_defs_linux_syscall_arg *argument =
+          source_rule->args != NULL ? source_rule->args[argument_index] : NULL;
+
+      if (argument != NULL)
+        rule->arguments[argument_index] =
+            (struct seccomp_argument){argument->op, argument->index,
+                                      argument->value, argument->value_two,
+                                      argument->index_present,
+                                      argument->value_present,
+                                      argument->value_two_present};
+    }
+  }
+  return result;
+}
+
 enum error_code load_config(const char *bundle, oci_config **config) {
   char *parse_error = NULL;
   struct dp_stream_result input;
@@ -155,6 +214,7 @@ enum error_code load_config(const char *bundle, oci_config **config) {
 enum error_code validate_config(const oci_config *config) {
   enum error_code error;
   struct process_capabilities capabilities;
+  struct seccomp_settings seccomp;
   size_t index;
 
   if (config == NULL) {
@@ -202,6 +262,10 @@ enum error_code validate_config(const oci_config *config) {
     return error;
   capabilities = config_capabilities(config);
   error = dp_validate_capabilities(&capabilities);
+  if (error)
+    return error;
+  seccomp = config_seccomp(config);
+  error = dp_validate_seccomp(&seccomp);
   if (error)
     return error;
   return validate_path_rules(config);
@@ -252,6 +316,7 @@ struct process_settings config_process(const oci_config *config) {
   settings.terminal = config->process->terminal;
   settings.no_new_privileges = config->process->no_new_privileges;
   settings.capabilities = config_capabilities(config);
+  settings.seccomp = config_seccomp(config);
   settings.limit_count = config->process->rlimits_len;
   if (settings.limit_count > PROCESS_LIMIT_MAX)
     settings.limit_count = PROCESS_LIMIT_MAX;

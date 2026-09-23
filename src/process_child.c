@@ -110,6 +110,8 @@ void run_process_child(struct process_request request,
   if (!error)
     error = dp_set_no_new_privileges(settings.no_new_privileges);
   if (!error)
+    error = dp_apply_seccomp(&settings.seccomp);
+  if (!error)
     error = dp_execute(settings.arguments, settings.environment,
                        request.preserve_fds);
   dp_abort_child(files.errors[1], child_error(error));
