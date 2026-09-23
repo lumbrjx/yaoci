@@ -101,6 +101,32 @@ enum cgroup_manager {
   CGROUP_MANAGER_SYSTEMD,
 };
 
+#define CGROUP_IO_DEVICE_MAX 64
+
+/** Normalized cgroup-v2 controls for one block device. */
+struct cgroup_io_device {
+  uint32_t major;
+  uint32_t minor;
+  uint64_t weight;
+  uint64_t read_bps;
+  uint64_t write_bps;
+  uint64_t read_iops;
+  uint64_t write_iops;
+  bool weight_set;
+  bool read_bps_set;
+  bool write_bps_set;
+  bool read_iops_set;
+  bool write_iops_set;
+};
+
+/** Fixed-capacity block-I/O policy without runtime heap allocation. */
+struct cgroup_io_resources {
+  struct cgroup_io_device devices[CGROUP_IO_DEVICE_MAX];
+  size_t device_count;
+  uint64_t weight;
+  bool weight_set;
+};
+
 /** Resource controls applied to every task in a container cgroup. */
 struct cgroup_resources {
   int64_t task_limit;
@@ -114,6 +140,7 @@ struct cgroup_resources {
   int64_t cpu_idle;
   const char *allowed_cpus;
   const char *allowed_memory_nodes;
+  struct cgroup_io_resources io;
   bool task_limit_set;
   bool memory_limit_set;
   bool memory_reservation_set;

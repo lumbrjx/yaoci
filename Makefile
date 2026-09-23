@@ -18,6 +18,8 @@ DOCKER_TEST_CPU_SHARES ?= 512
 DOCKER_TEST_CPU_WEIGHT ?= 59
 DOCKER_TEST_CPUS ?= 0.5
 DOCKER_TEST_CPU_MAX ?= 50000 100000
+DOCKER_TEST_IO_SHARES ?= 500
+DOCKER_TEST_IO_WEIGHT ?= 4950
 DOCKER_TEST_TIMEOUT ?= 30
 DOCKER_CLEANUP_TIMEOUT ?= 10
 TIMEOUT      ?= timeout
@@ -215,6 +217,7 @@ docker-test: docker-runtime-setup
 	  --memory-swap='$(DOCKER_TEST_MEMORY_SWAP_TOTAL)' \
 	  --cpu-shares='$(DOCKER_TEST_CPU_SHARES)' \
 	  --cpus='$(DOCKER_TEST_CPUS)' \
+	  --blkio-weight='$(DOCKER_TEST_IO_SHARES)' \
 	  '$(DOCKER_IMAGE)' \
 	  '$(DOCKER_TEST_PROGRAM)' sh -c \
 	  'test -f /etc/alpine-release && echo $(DOCKER_TEST_MARKER) && exec /bin/busybox sleep 30' \
@@ -265,6 +268,12 @@ docker-test: docker-runtime-setup
 	   test "$$(sudo cat "/sys/fs/cgroup$$cgroup_path/cpu.max")" != \
 	     '$(DOCKER_TEST_CPU_MAX)'; then \
 	  echo 'yaoci: configured CPU limits were not enforced' >&2; \
+	  exit 1; \
+	fi; \
+	if test "$$(sudo awk '$$1 == "default" {print $$2}' \
+	     "/sys/fs/cgroup$$cgroup_path/io.weight")" != \
+	     '$(DOCKER_TEST_IO_WEIGHT)'; then \
+	  echo 'yaoci: configured block-I/O weight was not enforced' >&2; \
 	  exit 1; \
 	fi; \
 	attempt=0; \

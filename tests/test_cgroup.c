@@ -24,7 +24,7 @@ static void create_control_file(const char *path) {
 
 /** Assert the complete text currently held by a fake control file. */
 static void assert_control_value(const char *path, const char *expected) {
-  char value[32] = {0};
+  char value[256] = {0};
   int descriptor = open(path, O_RDONLY);
   ssize_t size;
 
@@ -151,6 +151,8 @@ static void test_filesystem_cgroup_lifecycle(void) {
   char cpu_idle[PATH_MAX];
   char allowed_cpus[PATH_MAX];
   char allowed_memory_nodes[PATH_MAX];
+  char io_weight[PATH_MAX];
+  char io_limit[PATH_MAX];
   char processes[PATH_MAX];
   struct dp_cgroup cgroup;
   struct dp_cgroup existing;
@@ -174,6 +176,8 @@ static void test_filesystem_cgroup_lifecycle(void) {
       .cpu_period_set = true,
       .cpu_burst_set = true,
       .cpu_idle_set = true};
+  struct cgroup_resources io = {
+      .io = {.weight = 4950, .weight_set = true}};
   struct stat metadata;
 
   assert(mkdtemp(temporary_root) != NULL);
@@ -203,6 +207,21 @@ static void test_filesystem_cgroup_lifecycle(void) {
                   directory) > 0);
   assert(snprintf(allowed_memory_nodes, sizeof(allowed_memory_nodes),
                   "%s/cpuset.mems", directory) > 0);
+  assert(snprintf(io_weight, sizeof(io_weight), "%s/io.weight", directory) > 0);
+  assert(snprintf(io_limit, sizeof(io_limit), "%s/io.max", directory) > 0);
+  io.io.devices[0] = (struct cgroup_io_device){
+      .major = 8,
+      .minor = 0,
+      .weight = 4950,
+      .read_bps = 10485760,
+      .write_bps = 5242880,
+      .read_iops = 1000,
+      .write_iops = 500,
+      .weight_set = true,
+      .read_bps_set = true,
+      .write_bps_set = true,
+      .read_iops_set = true,
+      .write_iops_set = true};
   create_control_file(controllers);
   cgroup = dp_cgroup_prepare(temporary_root, "/yaoci/container/");
   assert(cgroup.error == ERROR_NONE);
@@ -248,6 +267,17 @@ static void test_filesystem_cgroup_lifecycle(void) {
   cpu.cpu_quota = -1;
   assert(dp_cgroup_set_cpu(cgroup, &cpu) == ERROR_NONE);
   assert_control_value(cpu_bandwidth, "max 100000");
+  assert(dp_cgroup_set_io(cgroup, &io) == ERROR_CGROUP_RESOURCES);
+  create_control_file(io_weight);
+  create_control_file(io_limit);
+  assert(dp_cgroup_set_io(cgroup, &io) == ERROR_NONE);
+  assert_control_value(io_weight, "default 4950");
+  io.io.device_count = 1;
+  assert(dp_cgroup_set_io(cgroup, &io) == ERROR_NONE);
+  assert_control_value(io_weight, "8:0 4950");
+  assert_control_value(
+      io_limit,
+      "8:0 rbps=10485760 wbps=5242880 riops=1000 wiops=500");
   assert(dp_cgroup_has_process(cgroup, getpid()) == ERROR_CGROUP_VERIFY);
   create_control_file(processes);
   assert(dp_cgroup_has_process(cgroup, getpid()) == ERROR_CGROUP_MEMBERSHIP);
@@ -260,6 +290,8 @@ static void test_filesystem_cgroup_lifecycle(void) {
   assert(existing.error == ERROR_NONE);
   assert(!existing.created);
   dp_cgroup_close(existing);
+  assert(unlink(io_limit) == 0);
+  assert(unlink(io_weight) == 0);
   assert(unlink(allowed_memory_nodes) == 0);
   assert(unlink(allowed_cpus) == 0);
   assert(unlink(cpu_idle) == 0);
@@ -308,7 +340,8 @@ static void test_systemd_scope_identity(void) {
                     .task_limit_set = true,
                     .memory_limit_set = true,
                     .swap_limit_set = true,
-                    .cpu_weight_set = true}});
+                    .cpu_weight_set = true,
+                    .io = {.weight = 4950, .weight_set = true}}});
 
   assert(handle.error == ERROR_NONE);
   assert(strcmp(handle.slice, "system.slice") == 0);
@@ -320,6 +353,7 @@ static void test_systemd_scope_identity(void) {
   assert(handle.resources.memory_limit == 64);
   assert(handle.resources.swap_limit == 32);
   assert(handle.resources.cpu_weight == 59);
+  assert(handle.resources.io.weight == 4950);
 
   handle = prepare_cgroup((struct cgroup_settings){
       .path = ":yaoci:container", .manager = CGROUP_MANAGER_SYSTEMD});
@@ -353,6 +387,12 @@ static void test_systemd_scope_identity(void) {
       .path = "system.slice:yaoci:container",
       .manager = CGROUP_MANAGER_SYSTEMD,
       .resources = {.cpu_weight = 10001, .cpu_weight_set = true}});
+  assert(handle.error == ERROR_CGROUP_CONFIG);
+
+  handle = prepare_cgroup((struct cgroup_settings){
+      .path = "system.slice:yaoci:container",
+      .manager = CGROUP_MANAGER_SYSTEMD,
+      .resources = {.io = {.weight = 10001, .weight_set = true}}});
   assert(handle.error == ERROR_CGROUP_CONFIG);
 }
 

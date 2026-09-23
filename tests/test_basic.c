@@ -704,6 +704,87 @@ static void test_cgroup_cpu_config(void)
     free_config(config);
 }
 
+/** Merge OCI block-I/O arrays into one normalized policy per device. */
+static void test_cgroup_io_config(void)
+{
+    runtime_spec_schema_defs_linux_block_io_device_weight device_weight = {
+        .major = 8,
+        .minor = 0,
+        .weight = 500,
+        .major_present = 1,
+        .minor_present = 1,
+        .weight_present = 1};
+    runtime_spec_schema_defs_linux_block_io_device_throttle read_bps = {
+        .major = 8,
+        .minor = 0,
+        .rate = 10485760,
+        .major_present = 1,
+        .minor_present = 1,
+        .rate_present = 1};
+    runtime_spec_schema_defs_linux_block_io_device_throttle write_iops = {
+        .major = 8,
+        .minor = 0,
+        .rate = 500,
+        .major_present = 1,
+        .minor_present = 1,
+        .rate_present = 1};
+    runtime_spec_schema_defs_linux_block_io_device_weight *weights[] = {
+        &device_weight};
+    runtime_spec_schema_defs_linux_block_io_device_throttle *reads[] = {
+        &read_bps};
+    runtime_spec_schema_defs_linux_block_io_device_throttle *writes[] = {
+        &write_iops};
+    runtime_spec_schema_config_linux_resources_block_io io = {
+        .weight = 500,
+        .throttle_read_bps_device = reads,
+        .throttle_read_bps_device_len = 1,
+        .throttle_write_iops_device = writes,
+        .throttle_write_iops_device_len = 1,
+        .weight_device = weights,
+        .weight_device_len = 1,
+        .weight_present = 1};
+    runtime_spec_schema_config_linux_resources resources = {.block_io = &io};
+    runtime_spec_schema_config_linux linux_config = {
+        .cgroups_path = "system.slice:docker:io", .resources = &resources};
+    struct cgroup_settings settings;
+    oci_config *config = NULL;
+
+    assert(load_config("tests/fixtures", &config) == ERROR_NONE);
+    config->linux = &linux_config;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_NONE);
+    settings = config_cgroup(config, CGROUP_MANAGER_SYSTEMD);
+    assert(settings.resources.io.weight_set);
+    assert(settings.resources.io.weight == 4950);
+    assert(settings.resources.io.device_count == 1);
+    assert(settings.resources.io.devices[0].major == 8);
+    assert(settings.resources.io.devices[0].minor == 0);
+    assert(settings.resources.io.devices[0].weight == 4950);
+    assert(settings.resources.io.devices[0].read_bps == 10485760);
+    assert(settings.resources.io.devices[0].write_iops == 500);
+    device_weight.leaf_weight_present = 1;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    device_weight.leaf_weight_present = 0;
+    device_weight.weight = 9;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    device_weight.weight = 500;
+    read_bps.rate = 0;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    read_bps.rate = 10485760;
+    device_weight.major_present = 0;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    device_weight.major_present = 1;
+    linux_config.cgroups_path = "";
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    config->linux = NULL;
+    free_config(config);
+}
+
 static void test_rootfs_cannot_escape_bundle(void)
 {
     char rootfs[PATH_MAX];
@@ -1141,6 +1222,7 @@ void test_basic_suite(void)
     test_cgroup_config_is_borrowed_and_validated();
     test_cgroup_memory_config();
     test_cgroup_cpu_config();
+    test_cgroup_io_config();
     test_rootfs_cannot_escape_bundle();
     test_incomplete_config_is_rejected();
     test_config_symlink_is_rejected();

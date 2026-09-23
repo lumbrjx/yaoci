@@ -501,6 +501,220 @@ static uint64_t cpu_weight(uint64_t shares) {
   return (uint64_t)ceil(pow(10.0, exponent));
 }
 
+/** Kinds of cgroup-v2 limits accepted for one block device. */
+enum io_limit_kind {
+  IO_READ_BPS,
+  IO_WRITE_BPS,
+  IO_READ_IOPS,
+  IO_WRITE_IOPS,
+};
+
+/** Map OCI's cgroup-v1 block weight onto cgroup-v2's weight scale. */
+static uint64_t io_weight(uint16_t weight) {
+  if (weight == 0)
+    return 0;
+  return 1 + ((uint64_t)weight - 10) * 9999 / 990;
+}
+
+/** Return whether a block-device identity is complete and representable. */
+static bool valid_io_device(int64_t major, int64_t minor, bool major_present,
+                            bool minor_present) {
+  return major_present && minor_present && major >= 0 && minor >= 0 &&
+         (uint64_t)major <= UINT32_MAX && (uint64_t)minor <= UINT32_MAX;
+}
+
+/** Validate per-device block-I/O weights without interpreting OCI in backends. */
+static bool valid_io_weights(
+    runtime_spec_schema_defs_linux_block_io_device_weight *const *entries,
+    size_t count) {
+  size_t index;
+
+  if (count > CGROUP_IO_DEVICE_MAX || (count != 0 && entries == NULL))
+    return false;
+  for (index = 0; index < count; index++) {
+    runtime_spec_schema_defs_linux_block_io_device_weight *entry =
+        entries[index];
+    size_t previous;
+
+    if (entry == NULL ||
+        !valid_io_device(entry->major, entry->minor, entry->major_present,
+                         entry->minor_present) ||
+        !entry->weight_present || entry->leaf_weight_present ||
+        (entry->weight != 0 &&
+         (entry->weight < 10 || entry->weight > 1000)))
+      return false;
+    for (previous = 0; previous < index; previous++) {
+      if (entries[previous]->major == entry->major &&
+          entries[previous]->minor == entry->minor)
+        return false;
+    }
+  }
+  return true;
+}
+
+/** Validate one OCI block-I/O throttle list. */
+static bool valid_io_limits(
+    runtime_spec_schema_defs_linux_block_io_device_throttle *const *entries,
+    size_t count) {
+  size_t index;
+
+  if (count > CGROUP_IO_DEVICE_MAX || (count != 0 && entries == NULL))
+    return false;
+  for (index = 0; index < count; index++) {
+    runtime_spec_schema_defs_linux_block_io_device_throttle *entry =
+        entries[index];
+    size_t previous;
+
+    if (entry == NULL ||
+        !valid_io_device(entry->major, entry->minor, entry->major_present,
+                         entry->minor_present) ||
+        !entry->rate_present || entry->rate == 0)
+      return false;
+    for (previous = 0; previous < index; previous++) {
+      if (entries[previous]->major == entry->major &&
+          entries[previous]->minor == entry->minor)
+        return false;
+    }
+  }
+  return true;
+}
+
+/** Validate all OCI block-I/O controls supported by cgroup v2. */
+static enum error_code validate_block_io(
+    const runtime_spec_schema_config_linux_resources_block_io *io) {
+  size_t total;
+
+  if (io == NULL)
+    return ERROR_NONE;
+  if (io->leaf_weight_present ||
+      (io->weight_present && io->weight != 0 &&
+       (io->weight < 10 || io->weight > 1000)) ||
+      !valid_io_weights(io->weight_device, io->weight_device_len) ||
+      !valid_io_limits(io->throttle_read_bps_device,
+                       io->throttle_read_bps_device_len) ||
+      !valid_io_limits(io->throttle_write_bps_device,
+                       io->throttle_write_bps_device_len) ||
+      !valid_io_limits(io->throttle_read_iops_device,
+                       io->throttle_read_iops_device_len) ||
+      !valid_io_limits(io->throttle_write_iops_device,
+                       io->throttle_write_iops_device_len))
+    return ERROR_CGROUP_CONFIG;
+  total = io->weight_device_len + io->throttle_read_bps_device_len;
+  if (total > CGROUP_IO_DEVICE_MAX)
+    return ERROR_CGROUP_CONFIG;
+  total += io->throttle_write_bps_device_len;
+  if (total > CGROUP_IO_DEVICE_MAX)
+    return ERROR_CGROUP_CONFIG;
+  total += io->throttle_read_iops_device_len;
+  if (total > CGROUP_IO_DEVICE_MAX)
+    return ERROR_CGROUP_CONFIG;
+  total += io->throttle_write_iops_device_len;
+  return total > CGROUP_IO_DEVICE_MAX ? ERROR_CGROUP_CONFIG : ERROR_NONE;
+}
+
+/** Return whether an OCI block-I/O object requests a kernel control. */
+static bool has_io_controls(
+    const runtime_spec_schema_config_linux_resources_block_io *io) {
+  return io != NULL &&
+         ((io->weight_present && io->weight != 0) ||
+          io->weight_device_len != 0 ||
+          io->throttle_read_bps_device_len != 0 ||
+          io->throttle_write_bps_device_len != 0 ||
+          io->throttle_read_iops_device_len != 0 ||
+          io->throttle_write_iops_device_len != 0);
+}
+
+/** Find or append one normalized device entry in fixed storage. */
+static struct cgroup_io_device *io_device(struct cgroup_io_resources *io,
+                                          int64_t major, int64_t minor) {
+  size_t index;
+
+  for (index = 0; index < io->device_count; index++) {
+    if (io->devices[index].major == (uint32_t)major &&
+        io->devices[index].minor == (uint32_t)minor)
+      return &io->devices[index];
+  }
+  if (io->device_count >= CGROUP_IO_DEVICE_MAX)
+    return NULL;
+  io->devices[io->device_count].major = (uint32_t)major;
+  io->devices[io->device_count].minor = (uint32_t)minor;
+  return &io->devices[io->device_count++];
+}
+
+/** Normalize per-device weights into their cgroup-v2 representation. */
+static void config_io_weights(
+    struct cgroup_io_resources *result,
+    runtime_spec_schema_defs_linux_block_io_device_weight *const *entries,
+    size_t count) {
+  size_t index;
+
+  for (index = 0; index < count; index++) {
+    runtime_spec_schema_defs_linux_block_io_device_weight *entry =
+        entries[index];
+    struct cgroup_io_device *device;
+
+    if (entry->weight == 0)
+      continue;
+    device = io_device(result, entry->major, entry->minor);
+    device->weight = io_weight(entry->weight);
+    device->weight_set = true;
+  }
+}
+
+/** Set one normalized throughput field on a device entry. */
+static void set_io_limit(struct cgroup_io_device *device,
+                         enum io_limit_kind kind, uint64_t rate) {
+  if (kind == IO_READ_BPS) {
+    device->read_bps = rate;
+    device->read_bps_set = true;
+  } else if (kind == IO_WRITE_BPS) {
+    device->write_bps = rate;
+    device->write_bps_set = true;
+  } else if (kind == IO_READ_IOPS) {
+    device->read_iops = rate;
+    device->read_iops_set = true;
+  } else {
+    device->write_iops = rate;
+    device->write_iops_set = true;
+  }
+}
+
+/** Merge one OCI throttle list into normalized per-device policies. */
+static void config_io_limits(
+    struct cgroup_io_resources *result,
+    runtime_spec_schema_defs_linux_block_io_device_throttle *const *entries,
+    size_t count, enum io_limit_kind kind) {
+  size_t index;
+
+  for (index = 0; index < count; index++) {
+    runtime_spec_schema_defs_linux_block_io_device_throttle *entry =
+        entries[index];
+    struct cgroup_io_device *device =
+        io_device(result, entry->major, entry->minor);
+
+    set_io_limit(device, kind, entry->rate);
+  }
+}
+
+/** Normalize all block-I/O settings into one per-device table. */
+static void config_block_io(
+    struct cgroup_io_resources *result,
+    const runtime_spec_schema_config_linux_resources_block_io *io) {
+  if (io == NULL)
+    return;
+  result->weight = io_weight(io->weight);
+  result->weight_set = io->weight_present && io->weight != 0;
+  config_io_weights(result, io->weight_device, io->weight_device_len);
+  config_io_limits(result, io->throttle_read_bps_device,
+                   io->throttle_read_bps_device_len, IO_READ_BPS);
+  config_io_limits(result, io->throttle_write_bps_device,
+                   io->throttle_write_bps_device_len, IO_WRITE_BPS);
+  config_io_limits(result, io->throttle_read_iops_device,
+                   io->throttle_read_iops_device_len, IO_READ_IOPS);
+  config_io_limits(result, io->throttle_write_iops_device,
+                   io->throttle_write_iops_device_len, IO_WRITE_IOPS);
+}
+
 /** Translate OCI resource fields into backend-independent cgroup settings. */
 static struct cgroup_resources config_cgroup_resources(const oci_config *config) {
   struct cgroup_resources result = {0};
@@ -526,22 +740,23 @@ static struct cgroup_resources config_cgroup_resources(const oci_config *config)
     result.swap_limit_set = memory->swap_present;
   }
   cpu = resources->cpu;
-  if (cpu == NULL)
-    return result;
-  result.cpu_weight = cpu_weight(cpu->shares);
-  result.cpu_weight_set = cpu->shares_present && cpu->shares != 0;
-  result.cpu_quota = cpu->quota;
-  result.cpu_quota_set = cpu->quota_present;
-  result.cpu_period = cpu->period;
-  result.cpu_period_set = cpu->period_present;
-  result.cpu_burst = cpu->burst;
-  result.cpu_burst_set = cpu->burst_present;
-  result.cpu_idle = cpu->idle;
-  result.cpu_idle_set = cpu->idle_present;
-  result.allowed_cpus =
-      cpu->cpus != NULL && *cpu->cpus != '\0' ? cpu->cpus : NULL;
-  result.allowed_memory_nodes =
-      cpu->mems != NULL && *cpu->mems != '\0' ? cpu->mems : NULL;
+  if (cpu != NULL) {
+    result.cpu_weight = cpu_weight(cpu->shares);
+    result.cpu_weight_set = cpu->shares_present && cpu->shares != 0;
+    result.cpu_quota = cpu->quota;
+    result.cpu_quota_set = cpu->quota_present;
+    result.cpu_period = cpu->period;
+    result.cpu_period_set = cpu->period_present;
+    result.cpu_burst = cpu->burst;
+    result.cpu_burst_set = cpu->burst_present;
+    result.cpu_idle = cpu->idle;
+    result.cpu_idle_set = cpu->idle_present;
+    result.allowed_cpus =
+        cpu->cpus != NULL && *cpu->cpus != '\0' ? cpu->cpus : NULL;
+    result.allowed_memory_nodes =
+        cpu->mems != NULL && *cpu->mems != '\0' ? cpu->mems : NULL;
+  }
+  config_block_io(&result.io, resources->block_io);
   return result;
 }
 
@@ -551,6 +766,7 @@ enum error_code validate_cgroup_config(const oci_config *config,
   runtime_spec_schema_config_linux_resources_pids *pids;
   runtime_spec_schema_config_linux_resources_memory *memory;
   runtime_spec_schema_config_linux_resources_cpu *cpu;
+  runtime_spec_schema_config_linux_resources_block_io *io;
 
   if (config == NULL || (manager != CGROUP_MANAGER_FILESYSTEM &&
                          manager != CGROUP_MANAGER_SYSTEMD))
@@ -565,7 +781,10 @@ enum error_code validate_cgroup_config(const oci_config *config,
   cpu = config->linux != NULL && config->linux->resources != NULL
             ? config->linux->resources->cpu
             : NULL;
-  if (validate_memory(memory) || validate_cpu(cpu))
+  io = config->linux != NULL && config->linux->resources != NULL
+           ? config->linux->resources->block_io
+           : NULL;
+  if (validate_memory(memory) || validate_cpu(cpu) || validate_block_io(io))
     return ERROR_CGROUP_CONFIG;
   if (pids != NULL &&
       (!pids->limit_present || pids->limit < -1 || path == NULL || *path == '\0'))
@@ -573,6 +792,8 @@ enum error_code validate_cgroup_config(const oci_config *config,
   if (has_memory_limits(memory) && (path == NULL || *path == '\0'))
     return ERROR_CGROUP_CONFIG;
   if (has_cpu_controls(cpu) && (path == NULL || *path == '\0'))
+    return ERROR_CGROUP_CONFIG;
+  if (has_io_controls(io) && (path == NULL || *path == '\0'))
     return ERROR_CGROUP_CONFIG;
   if (manager == CGROUP_MANAGER_SYSTEMD && path != NULL && *path != '\0' &&
       !valid_systemd_cgroup_path(path))

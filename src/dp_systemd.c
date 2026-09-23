@@ -172,6 +172,9 @@ static int append_resources(sd_bus_message *message,
   if (resources->cpu_weight_set)
     result = append_unsigned_property(message, "CPUWeight",
                                       resources->cpu_weight);
+  if (result >= 0 && resources->io.weight_set)
+    result = append_unsigned_property(message, "IOWeight",
+                                      resources->io.weight);
   if (result >= 0 && resources->memory_reservation_set)
     result = append_unsigned_property(
         message, "MemoryLow",

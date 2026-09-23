@@ -291,6 +291,11 @@ enum error_code
 dp_cgroup_set_cpu(struct dp_cgroup cgroup,
                   const struct cgroup_resources *resources);
 
+/** Apply cgroup-v2 block-device weights and throughput limits. */
+enum error_code
+dp_cgroup_set_io(struct dp_cgroup cgroup,
+                 const struct cgroup_resources *resources);
+
 /** Move a process into a prepared cgroup and verify its membership. */
 enum error_code dp_cgroup_join(struct dp_cgroup cgroup, pid_t process);
 

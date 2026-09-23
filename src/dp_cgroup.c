@@ -308,6 +308,114 @@ dp_cgroup_set_cpu(struct dp_cgroup cgroup,
   return error;
 }
 
+/** Return whether normalized block-I/O controls are internally consistent. */
+static bool valid_io_resources(const struct cgroup_io_resources *io) {
+  size_t index;
+
+  if (io->device_count > CGROUP_IO_DEVICE_MAX ||
+      (io->weight_set && (io->weight < 1 || io->weight > 10000)))
+    return false;
+  for (index = 0; index < io->device_count; index++) {
+    const struct cgroup_io_device *device = &io->devices[index];
+
+    if ((!device->weight_set && !device->read_bps_set &&
+         !device->write_bps_set && !device->read_iops_set &&
+         !device->write_iops_set) ||
+        (device->weight_set &&
+         (device->weight < 1 || device->weight > 10000)) ||
+        (device->read_bps_set && device->read_bps == 0) ||
+        (device->write_bps_set && device->write_bps == 0) ||
+        (device->read_iops_set && device->read_iops == 0) ||
+        (device->write_iops_set && device->write_iops == 0))
+      return false;
+  }
+  return true;
+}
+
+/** Write one default or per-device entry to io.weight. */
+static enum error_code set_io_weight(struct dp_cgroup cgroup,
+                                     const char *device, uint64_t weight) {
+  char value[64];
+  int length = snprintf(value, sizeof(value), "%s %" PRIu64, device, weight);
+
+  if (length < 0 || (size_t)length >= sizeof(value))
+    return ERROR_CGROUP_RESOURCES;
+  return write_control(cgroup, "io.weight", value, (size_t)length);
+}
+
+/** Append one named limit to an io.max command. */
+static int append_io_limit(char *value, size_t capacity, int length,
+                           const char *name, uint64_t limit) {
+  int added;
+
+  if (length < 0 || (size_t)length >= capacity)
+    return -1;
+  added = snprintf(value + length, capacity - (size_t)length, " %s=%" PRIu64,
+                   name, limit);
+  if (added < 0 || (size_t)added >= capacity - (size_t)length)
+    return -1;
+  return length + added;
+}
+
+/** Write all throughput limits for one device as one io.max command. */
+static enum error_code set_io_limits(struct dp_cgroup cgroup,
+                                     const struct cgroup_io_device *device) {
+  char value[192];
+  int length = snprintf(value, sizeof(value), "%" PRIu32 ":%" PRIu32,
+                        device->major, device->minor);
+
+  if (device->read_bps_set)
+    length = append_io_limit(value, sizeof(value), length, "rbps",
+                             device->read_bps);
+  if (device->write_bps_set)
+    length = append_io_limit(value, sizeof(value), length, "wbps",
+                             device->write_bps);
+  if (device->read_iops_set)
+    length = append_io_limit(value, sizeof(value), length, "riops",
+                             device->read_iops);
+  if (device->write_iops_set)
+    length = append_io_limit(value, sizeof(value), length, "wiops",
+                             device->write_iops);
+  if (length < 0 || (size_t)length >= sizeof(value))
+    return ERROR_CGROUP_RESOURCES;
+  return write_control(cgroup, "io.max", value, (size_t)length);
+}
+
+/** Apply normalized block-I/O weights and device throughput limits. */
+enum error_code
+dp_cgroup_set_io(struct dp_cgroup cgroup,
+                 const struct cgroup_resources *resources) {
+  const struct cgroup_io_resources *io;
+  enum error_code error = ERROR_NONE;
+  size_t index;
+
+  if (cgroup.directory < 0 || resources == NULL)
+    return ERROR_INVALID_ARGUMENT;
+  io = &resources->io;
+  if (!valid_io_resources(io))
+    return ERROR_CGROUP_CONFIG;
+  if (io->weight_set)
+    error = set_io_weight(cgroup, "default", io->weight);
+  for (index = 0; !error && index < io->device_count; index++) {
+    const struct cgroup_io_device *device = &io->devices[index];
+    char identity[32];
+    int length;
+
+    if (device->weight_set) {
+      length = snprintf(identity, sizeof(identity), "%" PRIu32 ":%" PRIu32,
+                        device->major, device->minor);
+      if (length < 0 || (size_t)length >= sizeof(identity))
+        error = ERROR_CGROUP_RESOURCES;
+      else
+        error = set_io_weight(cgroup, identity, device->weight);
+    }
+    if (!error && (device->read_bps_set || device->write_bps_set ||
+                   device->read_iops_set || device->write_iops_set))
+      error = set_io_limits(cgroup, device);
+  }
+  return error;
+}
+
 /** Return whether one cgroup.procs stream contains the requested PID. */
 static bool contains_process(int descriptor, pid_t process,
                              enum error_code *error) {
