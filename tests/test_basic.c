@@ -535,8 +535,12 @@ static void test_path_rule_config(void)
 
 static void test_cgroup_config_is_borrowed_and_validated(void)
 {
+    runtime_spec_schema_config_linux_resources_pids pids = {
+        .limit = 0, .limit_present = 1};
+    runtime_spec_schema_config_linux_resources resources = {.pids = &pids};
     runtime_spec_schema_config_linux linux_config = {
-        .cgroups_path = "system.slice:docker:fixture"};
+        .cgroups_path = "system.slice:docker:fixture",
+        .resources = &resources};
     oci_config *config = NULL;
     struct cgroup_settings settings;
 
@@ -547,17 +551,35 @@ static void test_cgroup_config_is_borrowed_and_validated(void)
     settings = config_cgroup(config, CGROUP_MANAGER_FILESYSTEM);
     assert(settings.manager == CGROUP_MANAGER_FILESYSTEM);
     assert(settings.path == linux_config.cgroups_path);
+    assert(settings.resources.task_limit_set);
+    assert(settings.resources.task_limit == 0);
     assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
            ERROR_NONE);
     settings = config_cgroup(config, CGROUP_MANAGER_SYSTEMD);
     assert(settings.manager == CGROUP_MANAGER_SYSTEMD);
     assert(settings.path == linux_config.cgroups_path);
+    assert(settings.resources.task_limit_set);
+    pids.limit = -1;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_NONE);
+    assert(config_cgroup(config, CGROUP_MANAGER_SYSTEMD)
+               .resources.task_limit == -1);
+    pids.limit = -2;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    pids.limit = 0;
+    pids.limit_present = 0;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    pids.limit_present = 1;
     linux_config.cgroups_path = "system.slice/docker/fixture";
     assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
            ERROR_CGROUP_CONFIG);
     linux_config.cgroups_path = "";
     assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
-           ERROR_NONE);
+           ERROR_CGROUP_CONFIG);
+    linux_config.resources = NULL;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) == ERROR_NONE);
     assert(config_cgroup(config, CGROUP_MANAGER_SYSTEMD).path == NULL);
     config->linux = NULL;
     free_config(config);

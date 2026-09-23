@@ -5,6 +5,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
@@ -15,6 +16,7 @@
 #include "yaoci/dp.h"
 
 #define CGROUP_PROCESSES "cgroup.procs"
+#define CGROUP_TASK_LIMIT "pids.max"
 #define CGROUP_V2_MARKER "cgroup.controllers"
 
 /** Open and validate a cgroup-v2 hierarchy root. */
@@ -161,6 +163,35 @@ struct dp_cgroup dp_cgroup_open(const char *root, const char *path) {
   }
   result.directory = current.descriptor;
   return result;
+}
+
+/** Write the OCI task limit using cgroup-v2's numeric or max syntax. */
+enum error_code dp_cgroup_set_task_limit(struct dp_cgroup cgroup,
+                                         int64_t limit) {
+  char value[32];
+  struct dp_fd_io written;
+  enum error_code error = ERROR_NONE;
+  int descriptor;
+  int length;
+
+  if (cgroup.directory < 0 || limit < -1)
+    return ERROR_INVALID_ARGUMENT;
+  if (limit == -1)
+    length = snprintf(value, sizeof(value), "max");
+  else
+    length = snprintf(value, sizeof(value), "%" PRId64, limit);
+  if (length < 0 || (size_t)length >= sizeof(value))
+    return ERROR_CGROUP_RESOURCES;
+  descriptor = openat(cgroup.directory, CGROUP_TASK_LIMIT,
+                      O_WRONLY | O_TRUNC | O_CLOEXEC | O_NOFOLLOW);
+  if (descriptor == -1)
+    return ERROR_CGROUP_RESOURCES;
+  written = dp_write(descriptor, value, (size_t)length);
+  if (written.error || written.size != (size_t)length)
+    error = ERROR_CGROUP_RESOURCES;
+  if (close(descriptor) == -1 && !error)
+    error = ERROR_CGROUP_RESOURCES;
+  return error;
 }
 
 /** Return whether one cgroup.procs stream contains the requested PID. */

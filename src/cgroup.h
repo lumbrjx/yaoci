@@ -7,6 +7,7 @@
 /** Prepared cgroup held while a process is being created. */
 struct cgroup_handle {
   struct cgroup_identity identity;
+  struct cgroup_resources resources;
   struct dp_cgroup storage;
   char slice[PROCESS_CGROUP_UNIT_MAX + 1];
   enum error_code error;

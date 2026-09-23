@@ -6,6 +6,7 @@
 #include <time.h>
 
 #include "yaoci/dp.h"
+#include "yaoci/process.h"
 
 #define SYSTEMD_DESTINATION "org.freedesktop.systemd1"
 #define SYSTEMD_MANAGER_PATH "/org/freedesktop/systemd1"
@@ -142,6 +143,37 @@ static int append_boolean_property(sd_bus_message *message, const char *name,
   return result;
 }
 
+/** Append a named unsigned 64-bit property to a transient unit request. */
+static int append_unsigned_property(sd_bus_message *message, const char *name,
+                                    uint64_t value) {
+  int result;
+
+  result = sd_bus_message_open_container(message, 'r', "sv");
+  if (result >= 0)
+    result = sd_bus_message_append(message, "s", name);
+  if (result >= 0)
+    result = sd_bus_message_open_container(message, 'v', "t");
+  if (result >= 0)
+    result = sd_bus_message_append(message, "t", value);
+  if (result >= 0)
+    result = sd_bus_message_close_container(message);
+  if (result >= 0)
+    result = sd_bus_message_close_container(message);
+  return result;
+}
+
+/** Append cgroup controls translated into systemd scope properties. */
+static int append_resources(sd_bus_message *message,
+                            const struct cgroup_resources *resources) {
+  uint64_t limit;
+
+  if (resources == NULL || !resources->task_limit_set)
+    return 0;
+  limit = resources->task_limit == -1 ? UINT64_MAX
+                                       : (uint64_t)resources->task_limit;
+  return append_unsigned_property(message, "TasksMax", limit);
+}
+
 /** Append the initial process list to a transient scope request. */
 static int append_process_property(sd_bus_message *message, pid_t process) {
   int result;
@@ -166,7 +198,8 @@ static int append_process_property(sd_bus_message *message, pid_t process) {
 
 /** Build all properties required for a delegated container scope. */
 static int append_scope_properties(sd_bus_message *message, const char *slice,
-                                   pid_t process) {
+                                   pid_t process,
+                                   const struct cgroup_resources *resources) {
   static const char *const accounting[] = {
       "CPUAccounting", "IOAccounting", "MemoryAccounting", "TasksAccounting"};
   size_t index;
@@ -185,6 +218,8 @@ static int append_scope_properties(sd_bus_message *message, const char *slice,
     result = append_boolean_property(message, "DefaultDependencies", false);
   if (result >= 0)
     result = append_string_property(message, "CollectMode", "inactive-or-failed");
+  if (result >= 0)
+    result = append_resources(message, resources);
   for (index = 0; result >= 0 && index < sizeof(accounting) / sizeof(*accounting);
        index++)
     result = append_boolean_property(message, accounting[index], true);
@@ -196,6 +231,7 @@ static int append_scope_properties(sd_bus_message *message, const char *slice,
 /** Ask systemd to create one transient scope around a process. */
 static enum error_code start_scope(sd_bus *bus, const char *unit,
                                    const char *slice, pid_t process,
+                                   const struct cgroup_resources *resources,
                                    char job[PATH_MAX], bool *created) {
   sd_bus_error bus_error = SD_BUS_ERROR_NULL;
   sd_bus_message *message = NULL;
@@ -210,7 +246,7 @@ static enum error_code start_scope(sd_bus *bus, const char *unit,
   if (result >= 0)
     result = sd_bus_message_append(message, "ss", unit, "fail");
   if (result >= 0)
-    result = append_scope_properties(message, slice, process);
+    result = append_scope_properties(message, slice, process, resources);
   if (result >= 0)
     result = sd_bus_message_open_container(message, 'a', "(sa(sv))");
   if (result >= 0)
@@ -309,7 +345,8 @@ static enum error_code resolve_scope(sd_bus *bus, const char *unit,
 
 struct dp_systemd_scope dp_systemd_scope_start(const char *unit,
                                                const char *slice,
-                                               pid_t process) {
+                                               pid_t process,
+                                               const struct cgroup_resources *resources) {
   struct dp_systemd_scope result = {0};
   struct job_watch watch = {.unit = unit};
   sd_bus_slot *slot = NULL;
@@ -317,7 +354,9 @@ struct dp_systemd_scope dp_systemd_scope_start(const char *unit,
   char job[PATH_MAX];
 
   if (unit == NULL || *unit == '\0' || slice == NULL || *slice == '\0' ||
-      process <= 0 || (uint64_t)process > UINT32_MAX) {
+      process <= 0 || (uint64_t)process > UINT32_MAX ||
+      (resources != NULL && resources->task_limit_set &&
+       resources->task_limit < -1)) {
     result.error = ERROR_INVALID_ARGUMENT;
     return result;
   }
@@ -329,7 +368,8 @@ struct dp_systemd_scope dp_systemd_scope_start(const char *unit,
     sd_bus_unref(bus);
     return result;
   }
-  result.error = start_scope(bus, unit, slice, process, job, &result.created);
+  result.error = start_scope(bus, unit, slice, process, resources, job,
+                             &result.created);
   if (!result.error) {
     result.error = wait_for_job(bus, &watch, job, ERROR_CGROUP_JOB);
     if (!result.error)

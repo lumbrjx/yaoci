@@ -101,10 +101,17 @@ enum cgroup_manager {
   CGROUP_MANAGER_SYSTEMD,
 };
 
+/** Resource controls applied to every task in a container cgroup. */
+struct cgroup_resources {
+  int64_t task_limit;
+  bool task_limit_set;
+};
+
 /** Borrowed cgroup location and the backend that interprets it. */
 struct cgroup_settings {
   const char *path;
   enum cgroup_manager manager;
+  struct cgroup_resources resources;
 };
 
 /** Durable identity of a cgroup owned by the runtime. */

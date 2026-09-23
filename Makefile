@@ -9,6 +9,7 @@ DOCKER_IMAGE ?= alpine:3.20
 DOCKER_TEST_NAME ?= yaoci-integration-test
 DOCKER_TEST_PROGRAM ?= /bin/busybox
 DOCKER_TEST_MARKER ?= yaoci-docker-ok
+DOCKER_TEST_PIDS ?= 16
 DOCKER_TEST_TIMEOUT ?= 30
 DOCKER_CLEANUP_TIMEOUT ?= 10
 TIMEOUT      ?= timeout
@@ -200,7 +201,8 @@ docker-test: docker-runtime-setup
 	fi; \
 	owns_container=1; \
 	if ! $(TIMEOUT) "$$test_timeout" $(DOCKER) run --detach --name "$$name" \
-	  --runtime='$(DOCKER_RUNTIME)' '$(DOCKER_IMAGE)' \
+	  --runtime='$(DOCKER_RUNTIME)' --pids-limit='$(DOCKER_TEST_PIDS)' \
+	  '$(DOCKER_IMAGE)' \
 	  '$(DOCKER_TEST_PROGRAM)' sh -c \
 	  'test -f /etc/alpine-release && echo $(DOCKER_TEST_MARKER) && exec /bin/busybox sleep 30' \
 	  >/dev/null; then \
@@ -226,6 +228,14 @@ docker-test: docker-runtime-setup
 	  "$$state_output" >/dev/null; then \
 	  echo 'yaoci: state command returned invalid container state' >&2; \
 	  cat "$$state_output" >&2; \
+	  exit 1; \
+	fi; \
+	runtime_pid=$$(jq -r '.pid' "$$state_output"); \
+	cgroup_path=$$(awk -F: '$$1 == "0" {print $$3}' "/proc/$$runtime_pid/cgroup"); \
+	if test -z "$$cgroup_path" || \
+	   test "$$(sudo cat "/sys/fs/cgroup$$cgroup_path/pids.max")" != \
+	     '$(DOCKER_TEST_PIDS)'; then \
+	  echo 'yaoci: configured PID limit was not enforced' >&2; \
 	  exit 1; \
 	fi; \
 	attempt=0; \

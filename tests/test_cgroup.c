@@ -128,10 +128,13 @@ static void test_filesystem_cgroup_lifecycle(void) {
   char controllers[PATH_MAX];
   char parent[PATH_MAX];
   char directory[PATH_MAX];
+  char task_limit[PATH_MAX];
   char processes[PATH_MAX];
+  char value[8] = {0};
   struct dp_cgroup cgroup;
   struct dp_cgroup existing;
   struct stat metadata;
+  int descriptor;
 
   assert(mkdtemp(temporary_root) != NULL);
   assert(snprintf(controllers, sizeof(controllers), "%s/cgroup.controllers",
@@ -141,12 +144,30 @@ static void test_filesystem_cgroup_lifecycle(void) {
                   temporary_root) > 0);
   assert(snprintf(processes, sizeof(processes), "%s/cgroup.procs",
                   directory) > 0);
+  assert(snprintf(task_limit, sizeof(task_limit), "%s/pids.max", directory) >
+         0);
   create_control_file(controllers);
   cgroup = dp_cgroup_prepare(temporary_root, "/yaoci/container/");
   assert(cgroup.error == ERROR_NONE);
   assert(cgroup.created);
   assert(stat(directory, &metadata) == 0);
   assert(S_ISDIR(metadata.st_mode));
+  assert(dp_cgroup_set_task_limit(cgroup, 23) == ERROR_CGROUP_RESOURCES);
+  create_control_file(task_limit);
+  assert(dp_cgroup_set_task_limit(cgroup, 23) == ERROR_NONE);
+  descriptor = open(task_limit, O_RDONLY);
+  assert(descriptor >= 0);
+  assert(read(descriptor, value, sizeof(value) - 1) == 2);
+  assert(strcmp(value, "23") == 0);
+  assert(close(descriptor) == 0);
+  assert(dp_cgroup_set_task_limit(cgroup, -1) == ERROR_NONE);
+  memset(value, 0, sizeof(value));
+  descriptor = open(task_limit, O_RDONLY);
+  assert(descriptor >= 0);
+  assert(read(descriptor, value, sizeof(value) - 1) == 3);
+  assert(strcmp(value, "max") == 0);
+  assert(close(descriptor) == 0);
+  assert(dp_cgroup_set_task_limit(cgroup, -2) == ERROR_INVALID_ARGUMENT);
   assert(dp_cgroup_has_process(cgroup, getpid()) == ERROR_CGROUP_VERIFY);
   create_control_file(processes);
   assert(dp_cgroup_has_process(cgroup, getpid()) == ERROR_CGROUP_MEMBERSHIP);
@@ -159,6 +180,7 @@ static void test_filesystem_cgroup_lifecycle(void) {
   assert(existing.error == ERROR_NONE);
   assert(!existing.created);
   dp_cgroup_close(existing);
+  assert(unlink(task_limit) == 0);
   assert(unlink(processes) == 0);
   assert(dp_cgroup_remove(temporary_root, "yaoci/container") == ERROR_NONE);
   assert(access(directory, F_OK) == -1 && errno == ENOENT);
@@ -189,13 +211,16 @@ static void test_cgroup_rejects_unsafe_paths(void) {
 static void test_systemd_scope_identity(void) {
   struct cgroup_handle handle = prepare_cgroup((struct cgroup_settings){
       .path = "system.slice:docker:container123",
-      .manager = CGROUP_MANAGER_SYSTEMD});
+      .manager = CGROUP_MANAGER_SYSTEMD,
+      .resources = {.task_limit = 7, .task_limit_set = true}});
 
   assert(handle.error == ERROR_NONE);
   assert(strcmp(handle.slice, "system.slice") == 0);
   assert(strcmp(handle.identity.unit, "docker-container123.scope") == 0);
   assert(handle.identity.path[0] == '\0');
   assert(!handle.identity.owned);
+  assert(handle.resources.task_limit_set);
+  assert(handle.resources.task_limit == 7);
 
   handle = prepare_cgroup((struct cgroup_settings){
       .path = ":yaoci:container", .manager = CGROUP_MANAGER_SYSTEMD});
@@ -206,6 +231,17 @@ static void test_systemd_scope_identity(void) {
   handle = prepare_cgroup((struct cgroup_settings){
       .path = "system.slice:bad/prefix:container",
       .manager = CGROUP_MANAGER_SYSTEMD});
+  assert(handle.error == ERROR_CGROUP_CONFIG);
+
+  handle = prepare_cgroup((struct cgroup_settings){
+      .manager = CGROUP_MANAGER_SYSTEMD,
+      .resources = {.task_limit = 1, .task_limit_set = true}});
+  assert(handle.error == ERROR_CGROUP_CONFIG);
+
+  handle = prepare_cgroup((struct cgroup_settings){
+      .path = "system.slice:yaoci:container",
+      .manager = CGROUP_MANAGER_SYSTEMD,
+      .resources = {.task_limit = -2, .task_limit_set = true}});
   assert(handle.error == ERROR_CGROUP_CONFIG);
 }
 

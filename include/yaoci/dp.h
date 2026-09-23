@@ -15,6 +15,7 @@ struct mount_settings;
 struct process_limit;
 struct process_capabilities;
 struct seccomp_settings;
+struct cgroup_resources;
 
 /** Bounded delivery policy for one platform operation. */
 struct dp_policy {
@@ -276,6 +277,10 @@ struct dp_cgroup dp_cgroup_prepare(const char *root, const char *path);
 /** Open an existing cgroup-v2 path below a trusted hierarchy root. */
 struct dp_cgroup dp_cgroup_open(const char *root, const char *path);
 
+/** Set the maximum tasks accepted by a prepared cgroup. */
+enum error_code dp_cgroup_set_task_limit(struct dp_cgroup cgroup,
+                                         int64_t limit);
+
 /** Move a process into a prepared cgroup and verify its membership. */
 enum error_code dp_cgroup_join(struct dp_cgroup cgroup, pid_t process);
 
@@ -299,7 +304,8 @@ void dp_cgroup_close(struct dp_cgroup cgroup);
 /** Create a delegated transient scope and resolve its cgroup-v2 path. */
 struct dp_systemd_scope dp_systemd_scope_start(const char *unit,
                                                const char *slice,
-                                               pid_t process);
+                                               pid_t process,
+                                               const struct cgroup_resources *resources);
 
 /** Stop and collect a transient scope previously created by YAOCI. */
 enum error_code dp_systemd_scope_stop(const char *unit);

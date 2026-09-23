@@ -97,6 +97,8 @@ const char *error_message(enum error_code code) {
     return "systemd did not report the container cgroup path";
   case ERROR_CGROUP_OPEN:
     return "cannot open the container cgroup directory";
+  case ERROR_CGROUP_RESOURCES:
+    return "cannot apply container cgroup resources";
   case ERROR_CGROUP_JOIN:
     return "cannot place container process in cgroup";
   case ERROR_CGROUP_VERIFY:

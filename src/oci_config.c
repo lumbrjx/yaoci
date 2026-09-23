@@ -392,11 +392,18 @@ static bool valid_systemd_cgroup_path(const char *path) {
 enum error_code validate_cgroup_config(const oci_config *config,
                                        enum cgroup_manager manager) {
   const char *path;
+  runtime_spec_schema_config_linux_resources_pids *pids;
 
   if (config == NULL || (manager != CGROUP_MANAGER_FILESYSTEM &&
                          manager != CGROUP_MANAGER_SYSTEMD))
     return ERROR_INVALID_ARGUMENT;
   path = config->linux != NULL ? config->linux->cgroups_path : NULL;
+  pids = config->linux != NULL && config->linux->resources != NULL
+             ? config->linux->resources->pids
+             : NULL;
+  if (pids != NULL &&
+      (!pids->limit_present || pids->limit < -1 || path == NULL || *path == '\0'))
+    return ERROR_CGROUP_CONFIG;
   if (manager == CGROUP_MANAGER_SYSTEMD && path != NULL && *path != '\0' &&
       !valid_systemd_cgroup_path(path))
     return ERROR_CGROUP_CONFIG;
@@ -411,6 +418,13 @@ struct cgroup_settings config_cgroup(const oci_config *config,
       config->linux->cgroups_path != NULL &&
       config->linux->cgroups_path[0] != '\0')
     settings.path = config->linux->cgroups_path;
+  if (config != NULL && config->linux != NULL &&
+      config->linux->resources != NULL &&
+      config->linux->resources->pids != NULL) {
+    settings.resources.task_limit = config->linux->resources->pids->limit;
+    settings.resources.task_limit_set =
+        config->linux->resources->pids->limit_present;
+  }
   return settings;
 }
 

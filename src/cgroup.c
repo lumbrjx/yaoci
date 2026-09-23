@@ -76,10 +76,38 @@ static enum error_code set_cgroup_path(struct cgroup_identity *identity,
   return ERROR_NONE;
 }
 
+/** Return whether every requested resource has a kernel representation. */
+static bool valid_resources(struct cgroup_resources resources) {
+  return !resources.task_limit_set || resources.task_limit >= -1;
+}
+
+/** Apply resources which must exist before a process joins the cgroup. */
+static enum error_code apply_resources(struct cgroup_handle *handle) {
+  if (!handle->resources.task_limit_set)
+    return ERROR_NONE;
+  return dp_cgroup_set_task_limit(handle->storage,
+                                  handle->resources.task_limit);
+}
+
+/** Roll back a filesystem cgroup whose resource setup did not complete. */
+static void discard_prepared_cgroup(struct cgroup_handle *handle) {
+  dp_cgroup_close(handle->storage);
+  handle->storage.directory = -1;
+  if (handle->identity.owned)
+    dp_cgroup_remove(CGROUP_ROOT, handle->identity.path);
+  handle->identity.owned = false;
+}
+
 struct cgroup_handle prepare_cgroup(struct cgroup_settings settings) {
-  struct cgroup_handle handle = {.storage = {.directory = -1}};
+  struct cgroup_handle handle = {
+      .resources = settings.resources, .storage = {.directory = -1}};
 
   handle.identity.manager = settings.manager;
+  if (!valid_resources(settings.resources) ||
+      (settings.path == NULL && settings.resources.task_limit_set)) {
+    handle.error = ERROR_CGROUP_CONFIG;
+    return handle;
+  }
   if (settings.path == NULL)
     return handle;
   if (settings.manager == CGROUP_MANAGER_SYSTEMD) {
@@ -92,6 +120,10 @@ struct cgroup_handle prepare_cgroup(struct cgroup_settings settings) {
   handle.storage = dp_cgroup_prepare(CGROUP_ROOT, handle.identity.path);
   handle.error = handle.storage.error;
   handle.identity.owned = handle.storage.created;
+  if (!handle.error)
+    handle.error = apply_resources(&handle);
+  if (handle.error && handle.storage.directory >= 0)
+    discard_prepared_cgroup(&handle);
   return handle;
 }
 
@@ -103,7 +135,8 @@ enum error_code join_cgroup(struct cgroup_handle *handle, pid_t process) {
   if (handle->identity.path[0] == '\0' && handle->identity.unit[0] == '\0')
     return ERROR_NONE;
   if (handle->identity.manager == CGROUP_MANAGER_SYSTEMD) {
-    scope = dp_systemd_scope_start(handle->identity.unit, handle->slice, process);
+    scope = dp_systemd_scope_start(handle->identity.unit, handle->slice, process,
+                                   &handle->resources);
     handle->identity.owned = scope.created;
     if (scope.error)
       return scope.error;
