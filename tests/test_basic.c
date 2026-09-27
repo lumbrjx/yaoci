@@ -785,6 +785,67 @@ static void test_cgroup_io_config(void)
     free_config(config);
 }
 
+/** Preserve OCI device-rule ordering and normalize its access policy. */
+static void test_cgroup_device_config(void)
+{
+    runtime_spec_schema_defs_linux_device_cgroup deny_all = {
+        .allow = false, .access = "rwm"};
+    runtime_spec_schema_defs_linux_device_cgroup allow_null = {
+        .allow = true,
+        .type = "c",
+        .major = 1,
+        .minor = 3,
+        .access = "rw",
+        .major_present = 1,
+        .minor_present = 1};
+    runtime_spec_schema_defs_linux_device_cgroup *devices[] = {
+        &deny_all, &allow_null};
+    runtime_spec_schema_config_linux_resources resources = {
+        .devices = devices, .devices_len = 2};
+    runtime_spec_schema_config_linux linux_config = {
+        .cgroups_path = "system.slice:docker:devices",
+        .resources = &resources};
+    struct cgroup_settings settings;
+    oci_config *config = NULL;
+
+    assert(load_config("tests/fixtures", &config) == ERROR_NONE);
+    config->linux = &linux_config;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_NONE);
+    settings = config_cgroup(config, CGROUP_MANAGER_SYSTEMD);
+    assert(settings.resources.devices.rule_count == 2);
+    assert(!settings.resources.devices.rules[0].allow);
+    assert(settings.resources.devices.rules[0].type == CGROUP_DEVICE_ALL);
+    assert(settings.resources.devices.rules[0].access ==
+           (CGROUP_DEVICE_READ | CGROUP_DEVICE_WRITE |
+            CGROUP_DEVICE_MKNOD));
+    assert(settings.resources.devices.rules[1].allow);
+    assert(settings.resources.devices.rules[1].type == CGROUP_DEVICE_CHAR);
+    assert(settings.resources.devices.rules[1].major_set);
+    assert(settings.resources.devices.rules[1].minor_set);
+    assert(settings.resources.devices.rules[1].major == 1);
+    assert(settings.resources.devices.rules[1].minor == 3);
+    assert(settings.resources.devices.rules[1].access ==
+           (CGROUP_DEVICE_READ | CGROUP_DEVICE_WRITE));
+    allow_null.type = "p";
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    allow_null.type = "c";
+    allow_null.access = "rr";
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    allow_null.access = "rw";
+    allow_null.major = -1;
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    allow_null.major = 1;
+    linux_config.cgroups_path = "";
+    assert(validate_cgroup_config(config, CGROUP_MANAGER_SYSTEMD) ==
+           ERROR_CGROUP_CONFIG);
+    config->linux = NULL;
+    free_config(config);
+}
+
 static void test_rootfs_cannot_escape_bundle(void)
 {
     char rootfs[PATH_MAX];
@@ -1223,6 +1284,7 @@ void test_basic_suite(void)
     test_cgroup_memory_config();
     test_cgroup_cpu_config();
     test_cgroup_io_config();
+    test_cgroup_device_config();
     test_rootfs_cannot_escape_bundle();
     test_incomplete_config_is_rejected();
     test_config_symlink_is_rejected();

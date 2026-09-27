@@ -715,6 +715,108 @@ static void config_block_io(
                    io->throttle_write_iops_device_len, IO_WRITE_IOPS);
 }
 
+/** Translate an OCI device type into the backend-independent kind. */
+static bool config_device_type(const char *text,
+                               enum cgroup_device_type *type) {
+  if (text == NULL || *text == '\0' || strcmp(text, "a") == 0)
+    *type = CGROUP_DEVICE_ALL;
+  else if (strcmp(text, "b") == 0)
+    *type = CGROUP_DEVICE_BLOCK;
+  else if (strcmp(text, "c") == 0)
+    *type = CGROUP_DEVICE_CHAR;
+  else
+    return false;
+  return true;
+}
+
+/** Parse a unique combination of OCI read, write, and mknod permissions. */
+static bool config_device_access(const char *text, unsigned *access) {
+  const char *cursor = text;
+
+  *access = 0;
+  if (text == NULL)
+    return true;
+  while (*cursor != '\0') {
+    unsigned permission;
+
+    if (*cursor == 'r')
+      permission = CGROUP_DEVICE_READ;
+    else if (*cursor == 'w')
+      permission = CGROUP_DEVICE_WRITE;
+    else if (*cursor == 'm')
+      permission = CGROUP_DEVICE_MKNOD;
+    else
+      return false;
+    if ((*access & permission) != 0)
+      return false;
+    *access |= permission;
+    cursor++;
+  }
+  return true;
+}
+
+/** Validate ordered OCI device rules before constructing a kernel policy. */
+static enum error_code validate_devices(
+    runtime_spec_schema_defs_linux_device_cgroup *const *rules,
+    size_t count) {
+  const uint64_t device_number_max = 1048575;
+  size_t index;
+
+  if (count > CGROUP_DEVICE_RULE_MAX || (count != 0 && rules == NULL))
+    return ERROR_CGROUP_CONFIG;
+  for (index = 0; index < count; index++) {
+    runtime_spec_schema_defs_linux_device_cgroup *rule = rules[index];
+    enum cgroup_device_type type;
+    unsigned access;
+
+    if (rule == NULL || !config_device_type(rule->type, &type) ||
+        !config_device_access(rule->access, &access) ||
+        (rule->major_present &&
+         (rule->major < 0 || (uint64_t)rule->major > device_number_max)) ||
+        (rule->minor_present &&
+         (rule->minor < 0 || (uint64_t)rule->minor > device_number_max)))
+      return ERROR_CGROUP_CONFIG;
+  }
+  return ERROR_NONE;
+}
+
+/** Return whether at least one OCI rule changes a device permission. */
+static bool has_device_controls(
+    runtime_spec_schema_defs_linux_device_cgroup *const *rules,
+    size_t count) {
+  size_t index;
+
+  for (index = 0; index < count; index++) {
+    if (rules[index] != NULL && rules[index]->access != NULL &&
+        *rules[index]->access != '\0')
+      return true;
+  }
+  return false;
+}
+
+/** Normalize ordered OCI device rules into bounded fixed storage. */
+static void config_devices(
+    struct cgroup_device_policy *result,
+    runtime_spec_schema_defs_linux_device_cgroup *const *rules,
+    size_t count) {
+  size_t index;
+
+  for (index = 0; index < count; index++) {
+    runtime_spec_schema_defs_linux_device_cgroup *source = rules[index];
+    struct cgroup_device_rule rule = {
+        .major = (uint32_t)source->major,
+        .minor = (uint32_t)source->minor,
+        .major_set = source->major_present,
+        .minor_set = source->minor_present,
+        .allow = source->allow};
+
+    config_device_type(source->type, &rule.type);
+    config_device_access(source->access, &rule.access);
+    if (rule.access != 0)
+      result->rules[result->rule_count++] = rule;
+  }
+}
+
 /** Translate OCI resource fields into backend-independent cgroup settings. */
 static struct cgroup_resources config_cgroup_resources(const oci_config *config) {
   struct cgroup_resources result = {0};
@@ -757,12 +859,14 @@ static struct cgroup_resources config_cgroup_resources(const oci_config *config)
         cpu->mems != NULL && *cpu->mems != '\0' ? cpu->mems : NULL;
   }
   config_block_io(&result.io, resources->block_io);
+  config_devices(&result.devices, resources->devices, resources->devices_len);
   return result;
 }
 
 enum error_code validate_cgroup_config(const oci_config *config,
                                        enum cgroup_manager manager) {
   const char *path;
+  runtime_spec_schema_config_linux_resources *resources;
   runtime_spec_schema_config_linux_resources_pids *pids;
   runtime_spec_schema_config_linux_resources_memory *memory;
   runtime_spec_schema_config_linux_resources_cpu *cpu;
@@ -772,19 +876,14 @@ enum error_code validate_cgroup_config(const oci_config *config,
                          manager != CGROUP_MANAGER_SYSTEMD))
     return ERROR_INVALID_ARGUMENT;
   path = config->linux != NULL ? config->linux->cgroups_path : NULL;
-  pids = config->linux != NULL && config->linux->resources != NULL
-             ? config->linux->resources->pids
-             : NULL;
-  memory = config->linux != NULL && config->linux->resources != NULL
-               ? config->linux->resources->memory
-               : NULL;
-  cpu = config->linux != NULL && config->linux->resources != NULL
-            ? config->linux->resources->cpu
-            : NULL;
-  io = config->linux != NULL && config->linux->resources != NULL
-           ? config->linux->resources->block_io
-           : NULL;
-  if (validate_memory(memory) || validate_cpu(cpu) || validate_block_io(io))
+  resources = config->linux != NULL ? config->linux->resources : NULL;
+  pids = resources != NULL ? resources->pids : NULL;
+  memory = resources != NULL ? resources->memory : NULL;
+  cpu = resources != NULL ? resources->cpu : NULL;
+  io = resources != NULL ? resources->block_io : NULL;
+  if (validate_memory(memory) || validate_cpu(cpu) || validate_block_io(io) ||
+      validate_devices(resources != NULL ? resources->devices : NULL,
+                       resources != NULL ? resources->devices_len : 0))
     return ERROR_CGROUP_CONFIG;
   if (pids != NULL &&
       (!pids->limit_present || pids->limit < -1 || path == NULL || *path == '\0'))
@@ -794,6 +893,10 @@ enum error_code validate_cgroup_config(const oci_config *config,
   if (has_cpu_controls(cpu) && (path == NULL || *path == '\0'))
     return ERROR_CGROUP_CONFIG;
   if (has_io_controls(io) && (path == NULL || *path == '\0'))
+    return ERROR_CGROUP_CONFIG;
+  if (resources != NULL &&
+      has_device_controls(resources->devices, resources->devices_len) &&
+      (path == NULL || *path == '\0'))
     return ERROR_CGROUP_CONFIG;
   if (manager == CGROUP_MANAGER_SYSTEMD && path != NULL && *path != '\0' &&
       !valid_systemd_cgroup_path(path))

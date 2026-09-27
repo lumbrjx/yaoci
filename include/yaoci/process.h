@@ -102,6 +102,38 @@ enum cgroup_manager {
 };
 
 #define CGROUP_IO_DEVICE_MAX 64
+#define CGROUP_DEVICE_RULE_MAX 64
+
+/** Device kinds understood by the cgroup-v2 device hook. */
+enum cgroup_device_type {
+  CGROUP_DEVICE_ALL,
+  CGROUP_DEVICE_BLOCK,
+  CGROUP_DEVICE_CHAR,
+};
+
+/** Permission bits evaluated by a cgroup device policy. */
+enum cgroup_device_access {
+  CGROUP_DEVICE_MKNOD = 1U << 0,
+  CGROUP_DEVICE_READ = 1U << 1,
+  CGROUP_DEVICE_WRITE = 1U << 2,
+};
+
+/** One ordered device permission update from the OCI configuration. */
+struct cgroup_device_rule {
+  uint32_t major;
+  uint32_t minor;
+  unsigned access;
+  enum cgroup_device_type type;
+  bool major_set;
+  bool minor_set;
+  bool allow;
+};
+
+/** Fixed-capacity ordered device policy without runtime allocation. */
+struct cgroup_device_policy {
+  struct cgroup_device_rule rules[CGROUP_DEVICE_RULE_MAX];
+  size_t rule_count;
+};
 
 /** Normalized cgroup-v2 controls for one block device. */
 struct cgroup_io_device {
@@ -141,6 +173,7 @@ struct cgroup_resources {
   const char *allowed_cpus;
   const char *allowed_memory_nodes;
   struct cgroup_io_resources io;
+  struct cgroup_device_policy devices;
   bool task_limit_set;
   bool memory_limit_set;
   bool memory_reservation_set;

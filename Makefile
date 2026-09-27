@@ -220,7 +220,11 @@ docker-test: docker-runtime-setup
 	  --blkio-weight='$(DOCKER_TEST_IO_SHARES)' \
 	  '$(DOCKER_IMAGE)' \
 	  '$(DOCKER_TEST_PROGRAM)' sh -c \
-	  'test -f /etc/alpine-release && echo $(DOCKER_TEST_MARKER) && exec /bin/busybox sleep 30' \
+	  'test -f /etc/alpine-release && test -c /dev/null && \
+	   /bin/busybox mknod /tmp/yaoci-allowed-device c 1 3 && \
+	   echo yaoci-device-ok >/tmp/yaoci-allowed-device && \
+	   ! /bin/busybox mknod /tmp/yaoci-forbidden-device c 10 229 2>/dev/null && \
+	   echo $(DOCKER_TEST_MARKER) && exec /bin/busybox sleep 30' \
 	  >/dev/null; then \
 	  echo 'yaoci: Docker create/start failed' >&2; \
 	  sudo cat "$$capture" || true; \

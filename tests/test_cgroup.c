@@ -278,6 +278,27 @@ static void test_filesystem_cgroup_lifecycle(void) {
   assert_control_value(
       io_limit,
       "8:0 rbps=10485760 wbps=5242880 riops=1000 wiops=500");
+  io.devices = (struct cgroup_device_policy){
+      .rules = {{.access = CGROUP_DEVICE_READ,
+                 .type = CGROUP_DEVICE_CHAR,
+                 .allow = true}},
+      .rule_count = 1};
+  assert(dp_cgroup_set_devices(cgroup, &io) == ERROR_CGROUP_RESOURCES);
+  io.devices.rules[0].access = 8;
+  assert(dp_cgroup_set_devices(cgroup, &io) == ERROR_CGROUP_CONFIG);
+  io.devices = (struct cgroup_device_policy){
+      .rules = {{.access = CGROUP_DEVICE_READ,
+                 .type = CGROUP_DEVICE_CHAR,
+                 .allow = true},
+                {.major = 1,
+                 .minor = 3,
+                 .access = CGROUP_DEVICE_READ,
+                 .type = CGROUP_DEVICE_CHAR,
+                 .major_set = true,
+                 .minor_set = true,
+                 .allow = false}},
+      .rule_count = 2};
+  assert(dp_cgroup_set_devices(cgroup, &io) == ERROR_CGROUP_CONFIG);
   assert(dp_cgroup_has_process(cgroup, getpid()) == ERROR_CGROUP_VERIFY);
   create_control_file(processes);
   assert(dp_cgroup_has_process(cgroup, getpid()) == ERROR_CGROUP_MEMBERSHIP);

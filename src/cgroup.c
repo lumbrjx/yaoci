@@ -99,6 +99,7 @@ static bool valid_resources(struct cgroup_resources resources) {
          (resources.allowed_memory_nodes == NULL ||
           *resources.allowed_memory_nodes != '\0') &&
          resources.io.device_count <= CGROUP_IO_DEVICE_MAX &&
+         resources.devices.rule_count <= CGROUP_DEVICE_RULE_MAX &&
          (!resources.io.weight_set ||
           (resources.io.weight >= 1 && resources.io.weight <= 10000));
 }
@@ -114,6 +115,9 @@ static enum error_code apply_resources(struct cgroup_handle *handle) {
   if (error)
     return error;
   error = dp_cgroup_set_io(handle->storage, &handle->resources);
+  if (error)
+    return error;
+  error = dp_cgroup_set_devices(handle->storage, &handle->resources);
   if (error)
     return error;
   if (!handle->resources.task_limit_set)
@@ -150,7 +154,8 @@ struct cgroup_handle prepare_cgroup(struct cgroup_settings settings) {
         settings.resources.allowed_cpus != NULL ||
         settings.resources.allowed_memory_nodes != NULL ||
         settings.resources.io.weight_set ||
-        settings.resources.io.device_count != 0))) {
+        settings.resources.io.device_count != 0 ||
+        settings.resources.devices.rule_count != 0))) {
     handle.error = ERROR_CGROUP_CONFIG;
     return handle;
   }
@@ -196,6 +201,10 @@ enum error_code join_cgroup(struct cgroup_handle *handle, pid_t process) {
     if (handle->error)
       return handle->error;
     handle->error = dp_cgroup_set_io(handle->storage, &handle->resources);
+    if (handle->error)
+      return handle->error;
+    handle->error =
+        dp_cgroup_set_devices(handle->storage, &handle->resources);
     if (handle->error)
       return handle->error;
     return dp_cgroup_wait_process(handle->storage, process, 500);

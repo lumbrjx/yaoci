@@ -296,6 +296,11 @@ enum error_code
 dp_cgroup_set_io(struct dp_cgroup cgroup,
                  const struct cgroup_resources *resources);
 
+/** Attach the ordered cgroup-v2 device-access policy. */
+enum error_code
+dp_cgroup_set_devices(struct dp_cgroup cgroup,
+                      const struct cgroup_resources *resources);
+
 /** Move a process into a prepared cgroup and verify its membership. */
 enum error_code dp_cgroup_join(struct dp_cgroup cgroup, pid_t process);
 
