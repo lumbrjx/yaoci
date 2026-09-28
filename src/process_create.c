@@ -20,6 +20,9 @@ static enum error_code validate_request(struct process_request request) {
     return ERROR_INVALID_ARGUMENT;
   if (dp_validate_limits(settings.limits, settings.limit_count))
     return ERROR_PROCESS_LIMIT_CONFIG;
+  if (settings.oom_score_adj_configured &&
+      dp_validate_oom_score_adj(settings.oom_score_adj))
+    return ERROR_PROCESS_OOM_SCORE_CONFIG;
   if (dp_validate_capabilities(&settings.capabilities))
     return ERROR_PROCESS_CAPABILITIES_CONFIG;
   if (dp_validate_seccomp(&settings.seccomp))

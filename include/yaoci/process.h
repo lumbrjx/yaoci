@@ -238,6 +238,8 @@ struct process_settings {
   size_t masked_path_count;
   char **readonly_paths;
   size_t readonly_path_count;
+  int oom_score_adj;
+  bool oom_score_adj_configured;
   bool terminal;
   bool no_new_privileges;
   unsigned namespaces;

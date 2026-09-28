@@ -379,6 +379,12 @@ enum error_code dp_validate_limits(const struct process_limit *limits,
 /** Install process limits before dropping the child's identity. */
 enum error_code dp_set_limits(const struct process_limit *limits, size_t count);
 
+/** Validate one Linux OOM-killer score adjustment. */
+enum error_code dp_validate_oom_score_adj(int adjustment);
+
+/** Apply an OOM-killer score adjustment to the calling process. */
+enum error_code dp_set_oom_score_adj(int adjustment);
+
 /** Prevent the next exec from gaining new privilege when requested. */
 enum error_code dp_set_no_new_privileges(bool enabled);
 

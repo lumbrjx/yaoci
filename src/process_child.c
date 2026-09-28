@@ -91,6 +91,8 @@ void run_process_child(struct process_request request,
   error = dp_enter_namespaces(settings.namespaces);
   if (!error)
     error = dp_set_hostname(settings.hostname);
+  if (!error && settings.oom_score_adj_configured)
+    error = dp_set_oom_score_adj(settings.oom_score_adj);
   if (error)
     dp_abort_child(files.errors[1], child_error(error));
   if (settings.namespaces & DP_NAMESPACE_MOUNT) {

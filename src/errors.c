@@ -23,6 +23,8 @@ const char *error_message(enum error_code code) {
     return "OCI configuration is missing";
   case ERROR_UNSUPPORTED_OCI_VERSION:
     return "unsupported OCI version";
+  case ERROR_UNSUPPORTED_OCI_CONFIG:
+    return "OCI configuration requests an unsupported setting";
   case ERROR_ROOT_PATH_REQUIRED:
     return "root.path is required";
   case ERROR_ROOTFS_RESOLVE:
@@ -63,6 +65,10 @@ const char *error_message(enum error_code code) {
     return "invalid process resource limit configuration";
   case ERROR_PROCESS_LIMIT:
     return "cannot apply process resource limit";
+  case ERROR_PROCESS_OOM_SCORE_CONFIG:
+    return "invalid process OOM score adjustment";
+  case ERROR_PROCESS_OOM_SCORE:
+    return "cannot apply process OOM score adjustment";
   case ERROR_PROCESS_PRIVILEGES:
     return "cannot apply process privilege restrictions";
   case ERROR_PROCESS_CAPABILITIES_CONFIG:

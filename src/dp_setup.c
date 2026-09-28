@@ -7,6 +7,7 @@
 #include <grp.h>
 #include <linux/close_range.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
 #include <termios.h>
@@ -113,6 +114,36 @@ enum error_code dp_set_user(uid_t uid, gid_t gid, const gid_t *groups,
   if (setgid(gid) == -1)
     return ERROR_PROCESS_GID;
   return setuid(uid) == 0 ? ERROR_NONE : ERROR_PROCESS_UID;
+}
+
+enum error_code dp_validate_oom_score_adj(int adjustment) {
+  return adjustment >= -1000 && adjustment <= 1000
+             ? ERROR_NONE
+             : ERROR_PROCESS_OOM_SCORE_CONFIG;
+}
+
+enum error_code dp_set_oom_score_adj(int adjustment) {
+  char value[16];
+  int descriptor;
+  int length;
+  struct dp_fd_io written;
+  enum error_code error = dp_validate_oom_score_adj(adjustment);
+
+  if (error)
+    return error;
+  length = snprintf(value, sizeof(value), "%d", adjustment);
+  if (length < 0 || (size_t)length >= sizeof(value))
+    return ERROR_PROCESS_OOM_SCORE_CONFIG;
+  descriptor =
+      open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+  if (descriptor == -1)
+    return ERROR_PROCESS_OOM_SCORE;
+  written = dp_write(descriptor, value, (size_t)length);
+  if (written.error || written.size != (size_t)length)
+    error = ERROR_PROCESS_OOM_SCORE;
+  if (close(descriptor) == -1 && !error)
+    error = ERROR_PROCESS_OOM_SCORE;
+  return error;
 }
 
 enum error_code dp_attach_terminal(int slave) {

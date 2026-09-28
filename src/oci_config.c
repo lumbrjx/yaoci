@@ -30,6 +30,111 @@ static enum error_code validate_hostname(const oci_config *config) {
   return ERROR_HOSTNAME_CONFIG;
 }
 
+/** Return whether optional text requests behavior rather than an empty value. */
+static bool configured_text(const char *text) {
+  return text != NULL && text[0] != '\0';
+}
+
+/** Return whether any lifecycle hook would need to be executed. */
+static bool configured_hooks(
+    const runtime_spec_schema_config_schema_hooks *hooks) {
+  return hooks != NULL &&
+         (hooks->prestart_len != 0 || hooks->create_runtime_len != 0 ||
+          hooks->create_container_len != 0 ||
+          hooks->start_container_len != 0 || hooks->poststart_len != 0 ||
+          hooks->poststop_len != 0);
+}
+
+/** Reject process settings which the execution path does not yet enforce. */
+static bool unsupported_process_settings(const oci_config *config) {
+  const runtime_spec_schema_config_schema_process *process = config->process;
+
+  return configured_text(process->command_line) ||
+         process->console_size != NULL ||
+         configured_text(process->apparmor_profile) ||
+         configured_text(process->selinux_label) ||
+         process->io_priority != NULL || process->scheduler != NULL ||
+         process->exec_cpu_affinity != NULL ||
+         (process->user != NULL &&
+          (process->user->umask_present ||
+           configured_text(process->user->username)));
+}
+
+/** Reject resource controllers which have no data-plane implementation. */
+static bool unsupported_resources(
+    const runtime_spec_schema_config_linux_resources *resources) {
+  return resources != NULL &&
+         ((resources->unified != NULL && resources->unified->len != 0) ||
+          resources->hugepage_limits_len != 0 || resources->network != NULL ||
+          (resources->rdma != NULL && resources->rdma->len != 0));
+}
+
+/** Return whether one known namespace kind can currently be created. */
+static bool supported_namespace_type(const char *type) {
+  static const char *const supported[] = {"mount", "uts", "ipc", "network",
+                                          "cgroup", "time", "pid", "user"};
+  size_t index;
+
+  if (type == NULL)
+    return false;
+  for (index = 0; index < sizeof(supported) / sizeof(supported[0]); index++) {
+    if (strcmp(type, supported[index]) == 0)
+      return true;
+  }
+  return false;
+}
+
+/** Reject namespace joining until paths can be opened and entered safely. */
+static bool unsupported_namespaces(const runtime_spec_schema_config_linux *linux) {
+  size_t index;
+
+  if (linux->namespaces_len != 0 && linux->namespaces == NULL)
+    return true;
+  for (index = 0; index < linux->namespaces_len; index++) {
+    runtime_spec_schema_defs_linux_namespace_reference *entry =
+        linux->namespaces[index];
+
+    if (entry == NULL || !supported_namespace_type(entry->type) ||
+        configured_text(entry->path))
+      return true;
+  }
+  return false;
+}
+
+/** Reject recognized Linux settings which would otherwise be silently ignored. */
+static bool unsupported_linux_settings(const oci_config *config) {
+  const runtime_spec_schema_config_linux *linux = config->linux;
+
+  if (linux == NULL)
+    return false;
+  return (linux->net_devices != NULL && linux->net_devices->len != 0) ||
+         linux->uid_mappings_len != 0 || linux->gid_mappings_len != 0 ||
+         unsupported_namespaces(linux) ||
+         configured_text(linux->rootfs_propagation) ||
+         (linux->sysctl != NULL && linux->sysctl->len != 0) ||
+         configured_text(linux->mount_label) || linux->intel_rdt != NULL ||
+         linux->memory_policy != NULL || linux->personality != NULL ||
+         linux->time_offsets != NULL || unsupported_resources(linux->resources);
+}
+
+/** Fail closed for known OCI features not represented by process settings. */
+static enum error_code validate_supported_settings(const oci_config *config) {
+  size_t index;
+
+  if ((config->root->readonly_present && config->root->readonly) ||
+      configured_hooks(config->hooks) || configured_text(config->domainname) ||
+      unsupported_process_settings(config) || unsupported_linux_settings(config))
+    return ERROR_UNSUPPORTED_OCI_CONFIG;
+  for (index = 0; index < config->mounts_len; index++) {
+    runtime_spec_schema_defs_mount *mount = config->mounts[index];
+
+    if (mount != NULL &&
+        (mount->uid_mappings_len != 0 || mount->gid_mappings_len != 0))
+      return ERROR_UNSUPPORTED_OCI_CONFIG;
+  }
+  return ERROR_NONE;
+}
+
 /** Return whether a path is absolute and contains no traversal components. */
 static bool valid_container_path(const char *path) {
   const char *part;
@@ -319,6 +424,12 @@ enum error_code validate_config(const oci_config *config) {
         (mount->options_len != 0 && mount->options == NULL))
       return ERROR_MOUNT_CONFIG;
   }
+  error = validate_supported_settings(config);
+  if (error)
+    return error;
+  if (config->process->oom_score_adj_present &&
+      dp_validate_oom_score_adj(config->process->oom_score_adj))
+    return ERROR_PROCESS_OOM_SCORE_CONFIG;
   error = validate_hostname(config);
   if (error)
     return error;
@@ -381,6 +492,8 @@ struct process_settings config_process(const oci_config *config) {
   settings.hostname = config->hostname;
   settings.terminal = config->process->terminal;
   settings.no_new_privileges = config->process->no_new_privileges;
+  settings.oom_score_adj = config->process->oom_score_adj;
+  settings.oom_score_adj_configured = config->process->oom_score_adj_present;
   settings.capabilities = config_capabilities(config);
   settings.seccomp = config_seccomp(config);
   settings.limit_count = config->process->rlimits_len;

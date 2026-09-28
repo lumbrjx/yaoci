@@ -392,6 +392,50 @@ static void test_process_applies_limits_and_privileges(void)
     assert(terminate_process(created.process) == ERROR_NONE);
 }
 
+/** Read one process's Linux OOM-killer score adjustment. */
+static int process_oom_score_adjustment(pid_t process)
+{
+    char path[64];
+    FILE *stream;
+    int adjustment;
+
+    assert(snprintf(path, sizeof(path), "/proc/%ld/oom_score_adj",
+                    (long)process) > 0);
+    stream = fopen(path, "r");
+    assert(stream != NULL);
+    assert(fscanf(stream, "%d", &adjustment) == 1);
+    assert(fclose(stream) == 0);
+    return adjustment;
+}
+
+/** Apply oomScoreAdj to the child without changing the runtime parent. */
+static void test_process_applies_oom_score_adjustment(void)
+{
+    char *arguments[] = {"/bin/sleep", "30", NULL};
+    struct process_settings settings = {
+        .arguments = arguments,
+        .directory = "/",
+        .oom_score_adj = 1001,
+        .oom_score_adj_configured = true};
+    struct process_request request = {.settings = settings, .rootfs = "/"};
+    struct process_result created;
+    int parent_adjustment;
+
+    assert(create_process(request).error == ERROR_PROCESS_OOM_SCORE_CONFIG);
+    if (geteuid() != 0)
+        return;
+    parent_adjustment = process_oom_score_adjustment(getpid());
+    settings.oom_score_adj =
+        parent_adjustment < 1000 ? parent_adjustment + 1 : 1000;
+    request.settings = settings;
+    created = create_process(request);
+    assert(created.error == ERROR_NONE);
+    assert(process_oom_score_adjustment((pid_t)created.process.id) ==
+           settings.oom_score_adj);
+    assert(process_oom_score_adjustment(getpid()) == parent_adjustment);
+    assert(terminate_process(created.process) == ERROR_NONE);
+}
+
 /** Inspect all five capability sets after the program has executed. */
 static void assert_process_capabilities(pid_t process,
                                         unsigned long long expected)
@@ -917,6 +961,7 @@ void test_process_suite(void)
     test_process_applies_directory_and_environment();
     test_process_applies_user_and_groups();
     test_process_applies_limits_and_privileges();
+    test_process_applies_oom_score_adjustment();
     test_process_applies_capabilities();
     test_process_applies_nonroot_capabilities();
     test_terminal_process_is_created();

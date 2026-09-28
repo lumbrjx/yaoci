@@ -253,6 +253,212 @@ static void test_config_is_loaded(void)
     free_config(config);
 }
 
+/** Reject recognized OCI settings until their behavior is implemented. */
+static void test_unsupported_config_settings(void)
+{
+    runtime_spec_schema_defs_hook hook = {.path = "/hook"};
+    runtime_spec_schema_defs_hook *hooks[] = {&hook};
+    runtime_spec_schema_config_schema_hooks lifecycle = {
+        .prestart = hooks, .prestart_len = 1};
+    runtime_spec_schema_defs_linux_namespace_reference namespace = {
+        .type = "network", .path = "/proc/1/ns/net"};
+    runtime_spec_schema_defs_linux_namespace_reference *namespaces[] = {
+        &namespace};
+    runtime_spec_schema_defs_id_mapping mapping = {0};
+    runtime_spec_schema_defs_id_mapping *mappings[] = {&mapping};
+    runtime_spec_schema_defs_mount mount = {
+        .source = "tmpfs", .destination = "/mapped", .type = "tmpfs",
+        .uid_mappings = mappings, .uid_mappings_len = 1};
+    runtime_spec_schema_defs_mount *mounts[] = {&mount};
+    runtime_spec_schema_config_linux_net_devices net_devices = {.len = 1};
+    json_map_string_string sysctl = {.len = 1};
+    json_map_string_string unified = {.len = 1};
+    runtime_spec_schema_config_linux_resources_network network = {0};
+    runtime_spec_schema_config_linux_resources_rdma rdma = {.len = 1};
+    runtime_spec_schema_config_linux_resources resources = {0};
+    runtime_spec_schema_config_linux linux_config = {
+        .namespaces = namespaces, .namespaces_len = 1};
+    runtime_spec_schema_config_schema_hooks *original_hooks;
+    runtime_spec_schema_config_linux *original_linux;
+    oci_config *config = NULL;
+
+    assert(load_config("tests/fixtures", &config) == ERROR_NONE);
+    original_hooks = config->hooks;
+    original_linux = config->linux;
+
+    config->root->readonly = true;
+    config->root->readonly_present = 1;
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    config->root->readonly = false;
+    config->root->readonly_present = 0;
+
+    config->hooks = &lifecycle;
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    config->hooks = original_hooks;
+    config->domainname = "example.test";
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    config->domainname = NULL;
+    config->process->command_line = "unsupported";
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    config->process->command_line = NULL;
+    config->process->console_size =
+        &(runtime_spec_schema_config_schema_process_console_size){0};
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    config->process->console_size = NULL;
+    config->process->apparmor_profile = "profile";
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    config->process->apparmor_profile = NULL;
+    config->process->selinux_label = "label";
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    config->process->selinux_label = NULL;
+    config->process->user->umask_present = 1;
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    config->process->user->umask_present = 0;
+    config->process->user->username = "user";
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    config->process->user->username = NULL;
+    config->process->scheduler =
+        &(runtime_spec_schema_config_schema_process_scheduler){0};
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    config->process->scheduler = NULL;
+    config->process->io_priority =
+        &(runtime_spec_schema_config_schema_process_io_priority){0};
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    config->process->io_priority = NULL;
+    config->process->exec_cpu_affinity =
+        &(runtime_spec_schema_config_schema_process_exec_cpu_affinity){0};
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    config->process->exec_cpu_affinity = NULL;
+
+    config->mounts = mounts;
+    config->mounts_len = 1;
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    config->mounts = NULL;
+    config->mounts_len = 0;
+
+    config->linux = &linux_config;
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    namespace.path = NULL;
+    namespace.type = "unknown";
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    namespace.type = "network";
+    namespaces[0] = NULL;
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    namespaces[0] = &namespace;
+    linux_config.net_devices = &net_devices;
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    linux_config.net_devices = NULL;
+    linux_config.uid_mappings = mappings;
+    linux_config.uid_mappings_len = 1;
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    linux_config.uid_mappings = NULL;
+    linux_config.uid_mappings_len = 0;
+    linux_config.gid_mappings = mappings;
+    linux_config.gid_mappings_len = 1;
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    linux_config.gid_mappings = NULL;
+    linux_config.gid_mappings_len = 0;
+    linux_config.rootfs_propagation = "rshared";
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    linux_config.rootfs_propagation = NULL;
+    linux_config.sysctl = &sysctl;
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    linux_config.sysctl = NULL;
+    linux_config.resources = &resources;
+    resources.unified = &unified;
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    resources.unified = NULL;
+    resources.hugepage_limits_len = 1;
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    resources.hugepage_limits_len = 0;
+    resources.network = &network;
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    resources.network = NULL;
+    resources.rdma = &rdma;
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    resources.rdma = NULL;
+    linux_config.resources = NULL;
+    linux_config.mount_label = "label";
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    linux_config.mount_label = NULL;
+    linux_config.intel_rdt = &(runtime_spec_schema_config_linux_intel_rdt){0};
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    linux_config.intel_rdt = NULL;
+    linux_config.memory_policy =
+        &(runtime_spec_schema_config_linux_memory_policy){0};
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    linux_config.memory_policy = NULL;
+    linux_config.personality = &(runtime_spec_schema_defs_linux_personality){0};
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    linux_config.personality = NULL;
+    linux_config.time_offsets =
+        &(runtime_spec_schema_config_linux_time_offsets){0};
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    linux_config.time_offsets = NULL;
+    assert(validate_config(config) == ERROR_NONE);
+
+    config->linux = original_linux;
+    config->hooks = original_hooks;
+    free_config(config);
+}
+
+/** Validate and borrow the process OOM-killer score adjustment. */
+static void test_oom_score_adjustment_config(void)
+{
+    oci_config *config = NULL;
+    struct process_settings settings;
+
+    assert(load_config("tests/fixtures", &config) == ERROR_NONE);
+    config->process->oom_score_adj_present = 1;
+    config->process->oom_score_adj = 0;
+    assert(validate_config(config) == ERROR_NONE);
+    settings = config_process(config);
+    assert(settings.oom_score_adj_configured);
+    assert(settings.oom_score_adj == 0);
+    config->process->oom_score_adj = -1000;
+    assert(validate_config(config) == ERROR_NONE);
+    config->process->oom_score_adj = 1000;
+    assert(validate_config(config) == ERROR_NONE);
+    config->process->oom_score_adj = 1001;
+    assert(validate_config(config) == ERROR_PROCESS_OOM_SCORE_CONFIG);
+    config->process->oom_score_adj = -1001;
+    assert(validate_config(config) == ERROR_PROCESS_OOM_SCORE_CONFIG);
+    assert(dp_validate_oom_score_adj(-1000) == ERROR_NONE);
+    assert(dp_validate_oom_score_adj(1000) == ERROR_NONE);
+    assert(dp_validate_oom_score_adj(1001) ==
+           ERROR_PROCESS_OOM_SCORE_CONFIG);
+    free_config(config);
+}
+
+/** Exercise the procfs OOM adjustment write without changing the test runner. */
+static void test_oom_score_adjustment_data_plane(void)
+{
+    pid_t child = fork();
+    int status;
+
+    assert(child != -1);
+    if (child == 0) {
+        FILE *stream = fopen("/proc/self/oom_score_adj", "r");
+        int adjustment;
+        int observed;
+
+        assert(stream != NULL);
+        assert(fscanf(stream, "%d", &adjustment) == 1);
+        assert(fclose(stream) == 0);
+        assert(dp_set_oom_score_adj(adjustment) == ERROR_NONE);
+        stream = fopen("/proc/self/oom_score_adj", "r");
+        assert(stream != NULL);
+        assert(fscanf(stream, "%d", &observed) == 1);
+        assert(fclose(stream) == 0);
+        assert(observed == adjustment);
+        assert(dp_set_oom_score_adj(1001) ==
+               ERROR_PROCESS_OOM_SCORE_CONFIG);
+        _exit(0);
+    }
+    assert(waitpid(child, &status, 0) == child);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
 /** Borrow hostname configuration only when an isolated UTS namespace exists. */
 static void test_hostname_config(void)
 {
@@ -1335,10 +1541,13 @@ void test_basic_suite(void)
     test_unsupported_options();
     test_invalid_config_is_rejected();
     test_config_is_loaded();
+    test_unsupported_config_settings();
     test_hostname_config();
     test_mount_config_is_borrowed();
     test_process_limit_config();
     test_process_limit_data_plane();
+    test_oom_score_adjustment_config();
+    test_oom_score_adjustment_data_plane();
     test_capability_config();
     test_seccomp_config();
     test_seccomp_data_plane();
