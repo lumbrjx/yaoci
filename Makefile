@@ -127,6 +127,7 @@ docker-runtime-setup: $(BIN)
 	    '{runtimes: {($$name): {path: $$path, runtimeArgs: ["--yaoci-debug-log", $$capture]}}}' > "$$updated"; \
 	fi; \
 	sudo install -o root -g root -m 0644 "$$updated" "$$config"; \
+	sudo systemctl reset-failed docker.service docker.socket; \
 	if ! sudo systemctl restart docker; then \
 	  if test -e "$$absent"; then \
 	    sudo rm -f "$$config"; \
@@ -135,6 +136,7 @@ docker-runtime-setup: $(BIN)
 	    sudo cp --preserve=mode,ownership,timestamps "$$backup" "$$config"; \
 	    sudo rm -f "$$backup"; \
 	  fi; \
+	  sudo systemctl reset-failed docker.service docker.socket || true; \
 	  sudo systemctl restart docker || true; \
 	  exit 1; \
 	fi
@@ -155,6 +157,7 @@ docker-runtime-restore:
 	  echo 'yaoci: no saved Docker configuration to restore' >&2; \
 	  exit 1; \
 	fi; \
+	sudo systemctl reset-failed docker.service docker.socket; \
 	sudo systemctl restart docker; \
 	rm -f "$$absent"; \
 	sudo rm -f "$$backup"
@@ -195,6 +198,7 @@ docker-test: docker-runtime-setup
 	    echo 'yaoci: no saved Docker configuration to restore' >&2; \
 	    result=1; \
 	  fi; \
+	  sudo systemctl reset-failed docker.service docker.socket || result=1; \
 	  sudo systemctl restart docker || result=1; \
 	  exit $$result; \
 	}; \
@@ -220,9 +224,13 @@ docker-test: docker-runtime-setup
 	  --blkio-weight='$(DOCKER_TEST_IO_SHARES)' \
 	  '$(DOCKER_IMAGE)' \
 	  '$(DOCKER_TEST_PROGRAM)' sh -c \
-	  'test -f /etc/alpine-release && test -c /dev/null && \
+	  'echo yaoci-probe-rootfs && \
+	   test -f /etc/alpine-release && test -c /dev/null && \
+	   echo yaoci-probe-allowed-mknod && \
 	   /bin/busybox mknod /tmp/yaoci-allowed-device c 1 3 && \
+	   echo yaoci-probe-allowed-write && \
 	   echo yaoci-device-ok >/tmp/yaoci-allowed-device && \
+	   echo yaoci-probe-forbidden-mknod && \
 	   ! /bin/busybox mknod /tmp/yaoci-forbidden-device c 10 229 2>/dev/null && \
 	   echo $(DOCKER_TEST_MARKER) && exec /bin/busybox sleep 30' \
 	  >/dev/null; then \
@@ -233,6 +241,10 @@ docker-test: docker-runtime-setup
 	if test "$$($(TIMEOUT) "$$test_timeout" $(DOCKER) inspect \
 	  --format '{{.State.Running}}' "$$name")" != true; then \
 	  echo 'yaoci: Docker did not observe a running container' >&2; \
+	  $(TIMEOUT) "$$test_timeout" $(DOCKER) inspect \
+	    --format 'state={{json .State}}' "$$name" >&2 || true; \
+	  echo 'yaoci: container output:' >&2; \
+	  $(TIMEOUT) "$$test_timeout" $(DOCKER) logs "$$name" >&2 || true; \
 	  exit 1; \
 	fi; \
 	runtime_id=$$($(TIMEOUT) "$$test_timeout" $(DOCKER) inspect \

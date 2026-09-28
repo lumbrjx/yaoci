@@ -41,6 +41,10 @@ const char *error_message(enum error_code code) {
     return "cannot apply configured mount";
   case ERROR_MOUNT_PATH_RULE:
     return "cannot apply masked or read-only path";
+  case ERROR_DEVICE_CONFIG:
+    return "invalid device-node configuration";
+  case ERROR_DEVICE_CREATE:
+    return "cannot create container device";
   case ERROR_PROCESS_REQUIRED:
     return "process is required";
   case ERROR_PROCESS_ARGS_REQUIRED:

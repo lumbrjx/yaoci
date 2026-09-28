@@ -12,6 +12,7 @@
 #include "yaoci/errors.h"
 
 struct mount_settings;
+struct device_settings;
 struct process_limit;
 struct process_capabilities;
 struct seccomp_settings;
@@ -420,6 +421,14 @@ enum error_code dp_set_hostname(const char *hostname);
 struct dp_mount_result dp_apply_mounts(int root,
                                        const struct mount_settings *mounts,
                                        size_t count);
+
+/** Create the standard character devices required in the mounted rootfs. */
+enum error_code dp_create_standard_devices(int root);
+
+/** Create configured character, block, and FIFO nodes beneath the rootfs. */
+enum error_code dp_create_devices(int root,
+                                  const struct device_settings *devices,
+                                  size_t count);
 
 /** Hide and protect existing paths after configured mounts are in place. */
 struct dp_mount_result dp_apply_path_rules(int root, char *const *masked,

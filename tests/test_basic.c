@@ -533,6 +533,69 @@ static void test_path_rule_config(void)
     free_config(config);
 }
 
+/** Normalize configured device nodes and reject unsafe identities and paths. */
+static void test_device_node_config(void)
+{
+    runtime_spec_schema_defs_linux_namespace_reference mount_namespace = {
+        .type = "mount"};
+    runtime_spec_schema_defs_linux_namespace_reference *namespaces[] = {
+        &mount_namespace};
+    runtime_spec_schema_defs_linux_device character = {
+        .type = "c",
+        .path = "/dev/example",
+        .file_mode = 0600,
+        .major = 1,
+        .minor = 3,
+        .uid = 12,
+        .gid = 34,
+        .file_mode_present = 1,
+        .major_present = 1,
+        .minor_present = 1,
+        .uid_present = 1,
+        .gid_present = 1};
+    runtime_spec_schema_defs_linux_device fifo = {
+        .type = "p", .path = "/run/example.pipe"};
+    runtime_spec_schema_defs_linux_device *devices[] = {&character, &fifo};
+    runtime_spec_schema_config_linux linux_config = {
+        .namespaces = namespaces,
+        .namespaces_len = 1,
+        .devices = devices,
+        .devices_len = 2};
+    struct process_settings settings;
+    oci_config *config = NULL;
+
+    assert(load_config("tests/fixtures", &config) == ERROR_NONE);
+    config->linux = &linux_config;
+    assert(validate_config(config) == ERROR_NONE);
+    settings = config_process(config);
+    assert(settings.device_count == 2);
+    assert(settings.devices[0].type == DEVICE_NODE_CHAR);
+    assert(strcmp(settings.devices[0].path, "/dev/example") == 0);
+    assert(settings.devices[0].major == 1);
+    assert(settings.devices[0].minor == 3);
+    assert(settings.devices[0].mode == 0600);
+    assert(settings.devices[0].uid == 12);
+    assert(settings.devices[0].gid == 34);
+    assert(settings.devices[1].type == DEVICE_NODE_FIFO);
+    assert(settings.devices[1].mode == 0666);
+    character.path = "/dev/../escape";
+    assert(validate_config(config) == ERROR_DEVICE_CONFIG);
+    character.path = "/dev/example";
+    character.type = "x";
+    assert(validate_config(config) == ERROR_DEVICE_CONFIG);
+    character.type = "c";
+    character.major_present = 0;
+    assert(validate_config(config) == ERROR_DEVICE_CONFIG);
+    character.major_present = 1;
+    fifo.path = character.path;
+    assert(validate_config(config) == ERROR_DEVICE_CONFIG);
+    fifo.path = "/run/example.pipe";
+    linux_config.namespaces_len = 0;
+    assert(validate_config(config) == ERROR_DEVICE_CONFIG);
+    config->linux = NULL;
+    free_config(config);
+}
+
 static void test_cgroup_config_is_borrowed_and_validated(void)
 {
     runtime_spec_schema_config_linux_resources_pids pids = {
@@ -1280,6 +1343,7 @@ void test_basic_suite(void)
     test_seccomp_config();
     test_seccomp_data_plane();
     test_path_rule_config();
+    test_device_node_config();
     test_cgroup_config_is_borrowed_and_validated();
     test_cgroup_memory_config();
     test_cgroup_cpu_config();

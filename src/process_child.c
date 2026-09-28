@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <string.h>
 
 #include "process_child.h"
 #include "yaoci/dp.h"
@@ -27,6 +28,19 @@ static enum error_code apply_user(struct user_settings user) {
   if (!user.configured)
     return ERROR_NONE;
   return dp_set_user(user.uid, user.gid, user.groups, user.group_count);
+}
+
+/** Return whether configured mounts replace the rootfs's existing /dev. */
+static bool replaces_device_directory(struct process_settings settings) {
+  size_t index;
+
+  for (index = 0; index < settings.mount_count; index++) {
+    const char *destination = settings.mounts[index].destination;
+
+    if (destination != NULL && strcmp(destination, "/dev") == 0)
+      return true;
+  }
+  return false;
 }
 
 /** Apply the filesystem and identity settings required before execution. */
@@ -91,12 +105,23 @@ void run_process_child(struct process_request request,
                               settings.mount_count);
     if (mounted.error)
       dp_abort_child(files.errors[1], mount_report(mounted));
+    if (replaces_device_directory(settings)) {
+      error = dp_create_standard_devices(files.rootfs);
+      if (error)
+        dp_abort_child(files.errors[1], child_error(error));
+    }
+    error = dp_create_devices(files.rootfs, settings.devices,
+                              settings.device_count);
+    if (error)
+      dp_abort_child(files.errors[1], child_error(error));
     mounted = dp_apply_path_rules(files.rootfs, settings.masked_paths,
                                   settings.masked_path_count,
                                   settings.readonly_paths,
                                   settings.readonly_path_count);
     if (mounted.error)
       dp_abort_child(files.errors[1], mount_report(mounted));
+  } else if (settings.device_count != 0) {
+    dp_abort_child(files.errors[1], child_error(ERROR_DEVICE_CONFIG));
   }
   if (error)
     dp_abort_child(files.errors[1], child_error(error));

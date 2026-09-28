@@ -30,6 +30,30 @@ static enum error_code validate_hostname(const oci_config *config) {
   return ERROR_HOSTNAME_CONFIG;
 }
 
+/** Return whether a path is absolute and contains no traversal components. */
+static bool valid_container_path(const char *path) {
+  const char *part;
+
+  if (path == NULL || path[0] != '/' || path[1] == '\0')
+    return false;
+  part = path + 1;
+  while (*part != '\0') {
+    const char *end = strchr(part, '/');
+    size_t length = end == NULL ? strlen(part) : (size_t)(end - part);
+
+    if (length == 0 || length > NAME_MAX ||
+        (length == 1 && part[0] == '.') ||
+        (length == 2 && part[0] == '.' && part[1] == '.'))
+      return false;
+    if (end == NULL)
+      break;
+    part = end + 1;
+    if (*part == '\0')
+      return false;
+  }
+  return true;
+}
+
 /** Require absolute paths without traversal for filesystem restrictions. */
 static enum error_code validate_rule_paths(char *const *paths, size_t count) {
   size_t index;
@@ -37,25 +61,65 @@ static enum error_code validate_rule_paths(char *const *paths, size_t count) {
   if (count != 0 && paths == NULL)
     return ERROR_MOUNT_CONFIG;
   for (index = 0; index < count; index++) {
-    const char *path = paths[index];
-    const char *part;
-
-    if (path == NULL || path[0] != '/' || path[1] == '\0')
+    if (!valid_container_path(paths[index]))
       return ERROR_MOUNT_CONFIG;
-    part = path + 1;
-    while (*part != '\0') {
-      const char *end = strchr(part, '/');
-      size_t length = end == NULL ? strlen(part) : (size_t)(end - part);
+  }
+  return ERROR_NONE;
+}
 
-      if (length == 0 || length > NAME_MAX ||
-          (length == 1 && part[0] == '.') ||
-          (length == 2 && part[0] == '.' && part[1] == '.'))
-        return ERROR_MOUNT_CONFIG;
-      if (end == NULL)
-        break;
-      part = end + 1;
-      if (*part == '\0')
-        return ERROR_MOUNT_CONFIG;
+/** Translate one OCI device-node type into its normalized representation. */
+static bool config_node_type(const char *text, enum device_node_type *type) {
+  if (text != NULL && (strcmp(text, "c") == 0 || strcmp(text, "u") == 0))
+    *type = DEVICE_NODE_CHAR;
+  else if (text != NULL && strcmp(text, "b") == 0)
+    *type = DEVICE_NODE_BLOCK;
+  else if (text != NULL && strcmp(text, "p") == 0)
+    *type = DEVICE_NODE_FIFO;
+  else
+    return false;
+  return true;
+}
+
+/** Validate custom OCI device nodes before acquiring process resources. */
+static enum error_code validate_device_nodes(const oci_config *config) {
+  const uint64_t number_max = UINT32_MAX;
+  bool mount_namespace = false;
+  size_t index;
+
+  if (config->linux == NULL)
+    return ERROR_NONE;
+  if (config->linux->devices_len > PROCESS_DEVICE_MAX ||
+      (config->linux->devices_len != 0 && config->linux->devices == NULL))
+    return ERROR_DEVICE_CONFIG;
+  for (index = 0; index < config->linux->namespaces_len; index++) {
+    runtime_spec_schema_defs_linux_namespace_reference *entry =
+        config->linux->namespaces[index];
+
+    if (entry != NULL && entry->type != NULL &&
+        strcmp(entry->type, "mount") == 0)
+      mount_namespace = true;
+  }
+  if (config->linux->devices_len != 0 && !mount_namespace)
+    return ERROR_DEVICE_CONFIG;
+  for (index = 0; index < config->linux->devices_len; index++) {
+    runtime_spec_schema_defs_linux_device *device =
+        config->linux->devices[index];
+    enum device_node_type type;
+    size_t previous;
+
+    if (device == NULL || !valid_container_path(device->path) ||
+        !config_node_type(device->type, &type) ||
+        (device->file_mode_present &&
+         (device->file_mode < 0 || (device->file_mode & ~07777) != 0)) ||
+        (type != DEVICE_NODE_FIFO &&
+         (!device->major_present || !device->minor_present ||
+          device->major < 0 || device->minor < 0 ||
+          (uint64_t)device->major > number_max ||
+          (uint64_t)device->minor > number_max)))
+      return ERROR_DEVICE_CONFIG;
+    for (previous = 0; previous < index; previous++) {
+      if (strcmp(device->path, config->linux->devices[previous]->path) == 0)
+        return ERROR_DEVICE_CONFIG;
     }
   }
   return ERROR_NONE;
@@ -269,7 +333,8 @@ enum error_code validate_config(const oci_config *config) {
   error = dp_validate_seccomp(&seccomp);
   if (error)
     return error;
-  return validate_path_rules(config);
+  error = validate_path_rules(config);
+  return error ? error : validate_device_nodes(config);
 }
 
 void free_config(oci_config *config) {
@@ -355,6 +420,23 @@ struct process_settings config_process(const oci_config *config) {
     settings.masked_path_count = config->linux->masked_paths_len;
     settings.readonly_paths = config->linux->readonly_paths;
     settings.readonly_path_count = config->linux->readonly_paths_len;
+    settings.device_count = config->linux->devices_len;
+    if (settings.device_count > PROCESS_DEVICE_MAX)
+      settings.device_count = PROCESS_DEVICE_MAX;
+    for (index = 0; index < settings.device_count; index++) {
+      runtime_spec_schema_defs_linux_device *source =
+          config->linux->devices[index];
+      struct device_settings *device = &settings.devices[index];
+
+      device->path = source->path;
+      device->major = (uint32_t)source->major;
+      device->minor = (uint32_t)source->minor;
+      device->mode = source->file_mode_present ? (mode_t)source->file_mode
+                                               : (mode_t)0666;
+      device->uid = source->uid_present ? source->uid : 0;
+      device->gid = source->gid_present ? source->gid : 0;
+      config_node_type(source->type, &device->type);
+    }
   }
   settings.mount_count = config->mounts_len;
   if (settings.mount_count > PROCESS_MOUNT_MAX)

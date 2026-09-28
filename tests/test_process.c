@@ -855,6 +855,57 @@ static void test_process_reports_mount_failure_context(void)
     assert(rmdir(temporary_root) == 0);
 }
 
+/** Create configured FIFO nodes safely and roll back a partial operation. */
+static void test_configured_device_nodes(void)
+{
+    char root[] = "/tmp/yaoci-devices.XXXXXX";
+    char directory[PATH_MAX];
+    char first[PATH_MAX];
+    char second[PATH_MAX];
+    struct device_settings devices[] = {
+        {.path = "/devices/first",
+         .mode = 0600,
+         .uid = 0,
+         .gid = 0,
+         .type = DEVICE_NODE_FIFO},
+        {.path = "/devices/second",
+         .mode = 0640,
+         .uid = 0,
+         .gid = 0,
+         .type = DEVICE_NODE_FIFO}};
+    struct stat metadata;
+    int descriptor;
+    int root_descriptor;
+
+    assert(mkdtemp(root) != NULL);
+    root_descriptor = open(root, O_PATH | O_DIRECTORY | O_CLOEXEC);
+    assert(root_descriptor >= 0);
+    devices[0].uid = devices[1].uid = getuid();
+    devices[0].gid = devices[1].gid = getgid();
+    assert(dp_create_devices(-1, devices, 2) == ERROR_INVALID_ARGUMENT);
+    assert(dp_create_devices(root_descriptor, NULL, 1) ==
+           ERROR_INVALID_ARGUMENT);
+    assert(dp_create_devices(root_descriptor, devices, 2) == ERROR_NONE);
+    assert(snprintf(directory, sizeof(directory), "%s/devices", root) > 0);
+    assert(snprintf(first, sizeof(first), "%s/first", directory) > 0);
+    assert(snprintf(second, sizeof(second), "%s/second", directory) > 0);
+    assert(lstat(first, &metadata) == 0 && S_ISFIFO(metadata.st_mode));
+    assert((metadata.st_mode & 07777) == 0600);
+    assert(lstat(second, &metadata) == 0 && S_ISFIFO(metadata.st_mode));
+    assert(unlink(first) == 0);
+    assert(unlink(second) == 0);
+    descriptor = open(second, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    assert(descriptor >= 0);
+    assert(close(descriptor) == 0);
+    assert(dp_create_devices(root_descriptor, devices, 2) ==
+           ERROR_DEVICE_CREATE);
+    assert(access(first, F_OK) == -1 && errno == ENOENT);
+    assert(unlink(second) == 0);
+    assert(close(root_descriptor) == 0);
+    assert(rmdir(directory) == 0);
+    assert(rmdir(root) == 0);
+}
+
 void test_process_suite(void)
 {
     test_process_operations_complete_the_lifecycle();
@@ -876,4 +927,5 @@ void test_process_suite(void)
     test_process_applies_filesystem_mounts();
     test_process_applies_path_rules();
     test_process_reports_mount_failure_context();
+    test_configured_device_nodes();
 }

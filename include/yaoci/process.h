@@ -9,6 +9,7 @@
 #include "yaoci/errors.h"
 
 #define PROCESS_MOUNT_MAX 64
+#define PROCESS_DEVICE_MAX 64
 #define PROCESS_LIMIT_MAX 16
 #define PROCESS_SECCOMP_RULE_MAX 128
 #define PROCESS_SECCOMP_ARGUMENT_MAX 6
@@ -31,6 +32,24 @@ struct mount_settings {
   const char *filesystem;
   char **options;
   size_t option_count;
+};
+
+/** Filesystem kind of one configured Linux device node. */
+enum device_node_type {
+  DEVICE_NODE_CHAR,
+  DEVICE_NODE_BLOCK,
+  DEVICE_NODE_FIFO,
+};
+
+/** Normalized metadata used to create one configured device node. */
+struct device_settings {
+  const char *path;
+  uint32_t major;
+  uint32_t minor;
+  mode_t mode;
+  uid_t uid;
+  gid_t gid;
+  enum device_node_type type;
 };
 
 /** Borrowed name and values of one process resource limit. */
@@ -211,6 +230,8 @@ struct process_settings {
   struct seccomp_settings seccomp;
   struct mount_settings mounts[PROCESS_MOUNT_MAX];
   size_t mount_count;
+  struct device_settings devices[PROCESS_DEVICE_MAX];
+  size_t device_count;
   struct process_limit limits[PROCESS_LIMIT_MAX];
   size_t limit_count;
   char **masked_paths;
