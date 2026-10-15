@@ -431,6 +431,9 @@ struct dp_mount_result dp_apply_mounts(int root,
 /** Create the standard character devices required in the mounted rootfs. */
 enum error_code dp_create_standard_devices(int root);
 
+/** Create and verify the standard compatibility links below mounted /dev. */
+enum error_code dp_create_standard_device_links(int root);
+
 /** Create configured character, block, and FIFO nodes beneath the rootfs. */
 enum error_code dp_create_devices(int root,
                                   const struct device_settings *devices,

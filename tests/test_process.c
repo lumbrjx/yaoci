@@ -25,6 +25,23 @@
 
 #include "tests.h"
 
+/** Return whether the process appears to run in the initial user namespace. */
+static bool running_in_initial_user_namespace(void)
+{
+    unsigned long inside;
+    unsigned long outside;
+    unsigned long count;
+    FILE *stream = fopen("/proc/self/uid_map", "r");
+    bool initial = false;
+
+    if (stream == NULL)
+        return false;
+    if (fscanf(stream, "%lu %lu %lu", &inside, &outside, &count) == 3)
+        initial = inside == 0 && outside == 0 && count > 1;
+    assert(fclose(stream) == 0);
+    return initial;
+}
+
 static void test_process_operations_complete_the_lifecycle(void)
 {
     char *arguments[] = {"/bin/sleep", "30", NULL};
@@ -543,6 +560,59 @@ static void test_terminal_process_is_created(void)
     assert(close(created.terminal_master) == 0);
 }
 
+/** Exercise standard /dev links and container-local PTY allocation. */
+static void test_process_uses_standard_device_links(void)
+{
+    char output[64];
+    char *dev_options[] = {"nosuid", "mode=755", "size=65536"};
+    char *devpts_options[] = {"nosuid", "noexec", "newinstance",
+                              "ptmxmode=0666", "mode=0620"};
+    char *arguments[] = {
+        "/bin/sh", "-c",
+        "test \"$(readlink /dev/fd)\" = /proc/self/fd && "
+        "test \"$(readlink /dev/stdin)\" = /proc/self/fd/0 && "
+        "test \"$(readlink /dev/stdout)\" = /proc/self/fd/1 && "
+        "test \"$(readlink /dev/stderr)\" = /proc/self/fd/2 && "
+        "test \"$(readlink /dev/ptmx)\" = pts/ptmx && "
+        "exec 3<>/dev/ptmx && printf dev-links-ok > /dev/stdout",
+        NULL};
+    struct process_settings settings = {
+        .arguments = arguments,
+        .directory = "/",
+        .mounts = {{.source = "tmpfs",
+                    .destination = "/dev",
+                    .filesystem = "tmpfs",
+                    .options = dev_options,
+                    .option_count = 3},
+                   {.source = "devpts",
+                    .destination = "/dev/pts",
+                    .filesystem = "devpts",
+                    .options = devpts_options,
+                    .option_count = 5}},
+        .mount_count = 2,
+        .terminal = true,
+        .namespaces = DP_NAMESPACE_MOUNT};
+    struct process_request request = {.settings = settings, .rootfs = "/"};
+    struct process_result created;
+    struct pollfd ready;
+    ssize_t length;
+
+    if (geteuid() != 0 || !running_in_initial_user_namespace())
+        return;
+    created = create_process(request);
+    assert(created.error == ERROR_NONE);
+    assert(start_process(created.process, created.execution_channel) ==
+           ERROR_NONE);
+    ready = (struct pollfd){.fd = created.terminal_master, .events = POLLIN};
+    assert(poll(&ready, 1, 5000) == 1);
+    length = read(created.terminal_master, output, sizeof(output) - 1);
+    assert(length > 0);
+    output[length] = '\0';
+    assert(strcmp(output, "dev-links-ok") == 0);
+    assert(terminate_process(created.process) == ERROR_NONE);
+    assert(close(created.terminal_master) == 0);
+}
+
 static void test_process_inherits_standard_output(void)
 {
     char output[64];
@@ -950,6 +1020,82 @@ static void test_configured_device_nodes(void)
     assert(rmdir(root) == 0);
 }
 
+/** Verify one compatibility link without following its target. */
+static void assert_device_link(const char *directory, const char *name,
+                               const char *expected)
+{
+    char path[PATH_MAX];
+    char target[PATH_MAX];
+    struct stat metadata;
+    ssize_t length;
+
+    assert(snprintf(path, sizeof(path), "%s/%s", directory, name) > 0);
+    assert(lstat(path, &metadata) == 0 && S_ISLNK(metadata.st_mode));
+    length = readlink(path, target, sizeof(target));
+    assert(length == (ssize_t)strlen(expected));
+    assert(memcmp(target, expected, (size_t)length) == 0);
+}
+
+/** Create exact /dev links and reject conflicts with transactional rollback. */
+static void test_standard_device_links(void)
+{
+    static const struct {
+        const char *name;
+        const char *target;
+    } links[] = {{"ptmx", "pts/ptmx"},
+                 {"fd", "/proc/self/fd"},
+                 {"stdin", "/proc/self/fd/0"},
+                 {"stdout", "/proc/self/fd/1"},
+                 {"stderr", "/proc/self/fd/2"}};
+    char root[] = "/tmp/yaoci-device-links.XXXXXX";
+    char directory[PATH_MAX];
+    char path[PATH_MAX];
+    struct stat metadata;
+    int descriptor;
+    int root_descriptor;
+    size_t index;
+
+    assert(mkdtemp(root) != NULL);
+    assert(snprintf(directory, sizeof(directory), "%s/dev", root) > 0);
+    assert(mkdir(directory, 0755) == 0);
+    root_descriptor = open(root, O_PATH | O_DIRECTORY | O_CLOEXEC);
+    assert(root_descriptor >= 0);
+    assert(dp_create_standard_device_links(-1) == ERROR_INVALID_ARGUMENT);
+    assert(dp_create_standard_device_links(root_descriptor) == ERROR_NONE);
+    assert(dp_create_standard_device_links(root_descriptor) == ERROR_NONE);
+    for (index = 0; index < sizeof(links) / sizeof(links[0]); index++)
+        assert_device_link(directory, links[index].name, links[index].target);
+
+    for (index = 0; index < sizeof(links) / sizeof(links[0]); index++) {
+        assert(snprintf(path, sizeof(path), "%s/%s", directory,
+                        links[index].name) > 0);
+        assert(unlink(path) == 0);
+    }
+    assert(snprintf(path, sizeof(path), "%s/stderr", directory) > 0);
+    assert(symlink("/unexpected", path) == 0);
+    assert(dp_create_standard_device_links(root_descriptor) ==
+           ERROR_DEVICE_LINK);
+    for (index = 0; index + 1 < sizeof(links) / sizeof(links[0]); index++) {
+        assert(snprintf(path, sizeof(path), "%s/%s", directory,
+                        links[index].name) > 0);
+        assert(lstat(path, &metadata) == -1 && errno == ENOENT);
+    }
+    assert_device_link(directory, "stderr", "/unexpected");
+    assert(snprintf(path, sizeof(path), "%s/stderr", directory) > 0);
+    assert(unlink(path) == 0);
+
+    descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    assert(descriptor >= 0);
+    assert(close(descriptor) == 0);
+    assert(dp_create_standard_device_links(root_descriptor) ==
+           ERROR_DEVICE_LINK);
+    assert(lstat(path, &metadata) == 0 && S_ISREG(metadata.st_mode));
+    assert(unlink(path) == 0);
+    assert(close(root_descriptor) == 0);
+    assert(rmdir(directory) == 0);
+    assert(rmdir(root) == 0);
+}
+
 void test_process_suite(void)
 {
     test_process_operations_complete_the_lifecycle();
@@ -965,6 +1111,7 @@ void test_process_suite(void)
     test_process_applies_capabilities();
     test_process_applies_nonroot_capabilities();
     test_terminal_process_is_created();
+    test_process_uses_standard_device_links();
     test_process_inherits_standard_output();
     test_process_preserves_requested_descriptors();
     test_process_reports_execution_failure();
@@ -973,4 +1120,5 @@ void test_process_suite(void)
     test_process_applies_path_rules();
     test_process_reports_mount_failure_context();
     test_configured_device_nodes();
+    test_standard_device_links();
 }

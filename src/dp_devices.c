@@ -18,6 +18,12 @@ struct standard_device {
   unsigned minor;
 };
 
+/** One conventional name and exact target supplied below container /dev. */
+struct standard_device_link {
+  const char *name;
+  const char *target;
+};
+
 /** Open parent directory and final name for one trusted rootfs path. */
 struct device_target {
   int parent;
@@ -29,6 +35,15 @@ struct device_target {
 static const struct standard_device standard_devices[] = {
     {"null", 1, 3},   {"zero", 1, 5},   {"full", 1, 7},
     {"random", 1, 8}, {"urandom", 1, 9}, {"tty", 5, 0},
+};
+
+/** Compatibility links expected by Linux programs and terminal allocation. */
+static const struct standard_device_link standard_device_links[] = {
+    {"ptmx", "pts/ptmx"},
+    {"fd", "/proc/self/fd"},
+    {"stdin", "/proc/self/fd/0"},
+    {"stdout", "/proc/self/fd/1"},
+    {"stderr", "/proc/self/fd/2"},
 };
 
 /** Copy one safe component and advance an absolute device-path cursor. */
@@ -165,6 +180,69 @@ enum error_code dp_create_standard_devices(int root) {
     remove_created_devices(directory, created, index);
   if (close(directory) == -1 && !error)
     error = ERROR_DEVICE_CREATE;
+  return error;
+}
+
+/** Return whether an existing entry is the exact expected symbolic link. */
+static bool matching_device_link(
+    int directory, const struct standard_device_link *link) {
+  char target[PATH_MAX];
+  struct stat metadata;
+  size_t expected = strlen(link->target);
+  ssize_t length;
+
+  if (fstatat(directory, link->name, &metadata, AT_SYMLINK_NOFOLLOW) == -1 ||
+      !S_ISLNK(metadata.st_mode))
+    return false;
+  length = readlinkat(directory, link->name, target, sizeof(target));
+  return length >= 0 && (size_t)length == expected &&
+         memcmp(target, link->target, expected) == 0;
+}
+
+/** Create one missing link or verify an existing link without replacing it. */
+static enum error_code create_device_link(
+    int directory, const struct standard_device_link *link, bool *created) {
+  *created = false;
+  if (symlinkat(link->target, directory, link->name) == 0) {
+    *created = true;
+    return ERROR_NONE;
+  }
+  return errno == EEXIST && matching_device_link(directory, link)
+             ? ERROR_NONE
+             : ERROR_DEVICE_LINK;
+}
+
+/** Remove links created by this operation after a later link fails. */
+static void remove_created_device_links(int directory, const bool *created,
+                                        size_t count) {
+  while (count > 0) {
+    count--;
+    if (created[count])
+      unlinkat(directory, standard_device_links[count].name, 0);
+  }
+}
+
+enum error_code dp_create_standard_device_links(int root) {
+  bool created[sizeof(standard_device_links) /
+               sizeof(standard_device_links[0])] = {0};
+  const size_t count =
+      sizeof(standard_device_links) / sizeof(standard_device_links[0]);
+  enum error_code error = ERROR_NONE;
+  int directory;
+  size_t index;
+
+  if (root < 0)
+    return ERROR_INVALID_ARGUMENT;
+  directory = open_device_directory(root);
+  if (directory < 0)
+    return ERROR_DEVICE_LINK;
+  for (index = 0; index < count && !error; index++)
+    error = create_device_link(directory, &standard_device_links[index],
+                               &created[index]);
+  if (error)
+    remove_created_device_links(directory, created, index);
+  if (close(directory) == -1 && !error)
+    error = ERROR_DEVICE_LINK;
   return error;
 }
 

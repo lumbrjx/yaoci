@@ -47,6 +47,8 @@ const char *error_message(enum error_code code) {
     return "invalid device-node configuration";
   case ERROR_DEVICE_CREATE:
     return "cannot create container device";
+  case ERROR_DEVICE_LINK:
+    return "cannot create container device compatibility link";
   case ERROR_PROCESS_REQUIRED:
     return "process is required";
   case ERROR_PROCESS_ARGS_REQUIRED:

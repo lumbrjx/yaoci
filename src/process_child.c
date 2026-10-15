@@ -111,6 +111,9 @@ void run_process_child(struct process_request request,
       error = dp_create_standard_devices(files.rootfs);
       if (error)
         dp_abort_child(files.errors[1], child_error(error));
+      error = dp_create_standard_device_links(files.rootfs);
+      if (error)
+        dp_abort_child(files.errors[1], child_error(error));
     }
     error = dp_create_devices(files.rootfs, settings.devices,
                               settings.device_count);
