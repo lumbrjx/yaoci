@@ -4,6 +4,7 @@
 #include "cgroup.h"
 
 #define CGROUP_ROOT "/sys/fs/cgroup"
+#define CGROUP_EMPTY_TIMEOUT_MS 5000U
 
 /** Return whether text is safe inside a systemd unit name. */
 static bool valid_unit_field(const char *text, size_t length) {
@@ -220,6 +221,8 @@ void close_cgroup(struct cgroup_handle *handle) {
 }
 
 enum error_code remove_cgroup(struct cgroup_identity cgroup) {
+  enum error_code error;
+
   if (!cgroup.owned)
     return ERROR_NONE;
   if (cgroup.manager == CGROUP_MANAGER_SYSTEMD)
@@ -227,7 +230,9 @@ enum error_code remove_cgroup(struct cgroup_identity cgroup) {
                                   : dp_systemd_scope_stop(cgroup.unit);
   if (cgroup.path[0] == '\0')
     return ERROR_CGROUP_CONFIG;
-  return dp_cgroup_remove(CGROUP_ROOT, cgroup.path);
+  error = dp_cgroup_wait_empty(CGROUP_ROOT, cgroup.path,
+                               CGROUP_EMPTY_TIMEOUT_MS);
+  return error ? error : dp_cgroup_remove_tree(CGROUP_ROOT, cgroup.path);
 }
 
 enum error_code signal_cgroup(struct cgroup_identity cgroup, int signal) {

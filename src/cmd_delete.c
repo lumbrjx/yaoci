@@ -1,3 +1,5 @@
+#include <signal.h>
+
 #include "cgroup.h"
 #include "cmd_support.h"
 #include "state.h"
@@ -13,6 +15,11 @@ int cmd_delete(const struct global_options *global,
     return fail_command("delete", error);
   if (session.state.status != CONTAINER_STOPPED && !options->force)
     error = ERROR_CONTAINER_RUNNING;
+  if (!error && session.state.cgroup.owned) {
+    error = signal_cgroup(session.state.cgroup, SIGKILL);
+    if (error == ERROR_CGROUP_OPEN)
+      error = ERROR_NONE;
+  }
   if (!error && session.state.status != CONTAINER_STOPPED)
     error = terminate_process(session.state.process);
   if (!error)

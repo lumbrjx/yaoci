@@ -64,6 +64,28 @@ struct dp_fd_result dp_open_pidfd(int64_t process) {
   return result;
 }
 
+enum error_code dp_wait_process_exit(pid_t process, unsigned timeout_ms) {
+  struct dp_fd_result handle = dp_open_pidfd(process);
+  struct pollfd event;
+  int result = -1;
+  int attempt;
+
+  if (handle.error == ERROR_PROCESS_NOT_FOUND)
+    return ERROR_NONE;
+  if (handle.error)
+    return handle.error;
+  event = (struct pollfd){.fd = handle.descriptor, .events = POLLIN};
+  for (attempt = 0; attempt < 3; attempt++) {
+    result = poll(&event, 1, (int)timeout_ms);
+    if (result >= 0 || errno != EINTR)
+      break;
+  }
+  close(handle.descriptor);
+  if (result == 0)
+    return ERROR_PROCESS_TIMEOUT;
+  return result < 0 ? ERROR_PROCESS_CLEANUP : ERROR_NONE;
+}
+
 enum error_code dp_signal(pid_t process, int signal) {
   struct signal_request request = {process, signal};
 

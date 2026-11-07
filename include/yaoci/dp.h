@@ -315,6 +315,17 @@ enum error_code dp_cgroup_wait_process(struct dp_cgroup cgroup, pid_t process,
 /** Remove an empty cgroup path below a trusted hierarchy root. */
 enum error_code dp_cgroup_remove(const char *root, const char *path);
 
+/**
+ * Wait until cgroup.events reports no live processes in the subtree. A cgroup
+ * that no longer exists counts as empty; ERROR_PROCESS_TIMEOUT means it did
+ * not empty within the bounded wait.
+ */
+enum error_code dp_cgroup_wait_empty(const char *root, const char *path,
+                                     unsigned timeout_ms);
+
+/** Remove a cgroup and its nested cgroups, deepest first. Missing is success. */
+enum error_code dp_cgroup_remove_tree(const char *root, const char *path);
+
 /** Signal a subtree via cgroup.kill when available or stable process handles. */
 enum error_code dp_cgroup_signal_tree(const char *root, const char *path,
                                       int signal);
@@ -346,6 +357,12 @@ struct dp_pid_result dp_clone(dp_child_entry entry, void *argument,
 
 /** Open a stable kernel descriptor for a process ID. */
 struct dp_fd_result dp_open_pidfd(int64_t process);
+
+/**
+ * Wait until a process, child or not, has exited. A process that no longer
+ * exists counts as exited; an exited but unreaped process does too.
+ */
+enum error_code dp_wait_process_exit(pid_t process, unsigned timeout_ms);
 
 /** Deliver a signal to a process with bounded EINTR retry. */
 enum error_code dp_signal(pid_t process, int signal);

@@ -135,6 +135,55 @@ static void test_cgroup_atomic_kill(void) {
   assert(rmdir(root) == 0);
 }
 
+/** Write a small control file with the supplied content. */
+static void write_events(const char *path, const char *content) {
+  int descriptor = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+
+  assert(descriptor >= 0);
+  assert(write(descriptor, content, strlen(content)) ==
+         (ssize_t)strlen(content));
+  assert(close(descriptor) == 0);
+}
+
+/** Wait for cgroup.events and remove nested cgroups deepest first. */
+static void test_cgroup_tree_cleanup(void) {
+  char root[] = "/tmp/yaoci-cgroup-tree.XXXXXX";
+  char controllers[PATH_MAX];
+  char group[PATH_MAX];
+  char events[PATH_MAX];
+  char first[PATH_MAX];
+  char second[PATH_MAX];
+  char sibling[PATH_MAX];
+
+  assert(mkdtemp(root) != NULL);
+  assert(snprintf(controllers, sizeof(controllers), "%s/cgroup.controllers",
+                  root) > 0);
+  assert(snprintf(group, sizeof(group), "%s/container", root) > 0);
+  assert(snprintf(events, sizeof(events), "%s/cgroup.events", group) > 0);
+  assert(snprintf(first, sizeof(first), "%s/a", group) > 0);
+  assert(snprintf(second, sizeof(second), "%s/a/b", group) > 0);
+  assert(snprintf(sibling, sizeof(sibling), "%s/c", group) > 0);
+  create_control_file(controllers);
+  assert(mkdir(group, 0700) == 0);
+
+  write_events(events, "populated 1\nfrozen 0\n");
+  assert(dp_cgroup_wait_empty(root, "container", 100) ==
+         ERROR_PROCESS_TIMEOUT);
+  write_events(events, "populated 0\nfrozen 0\n");
+  assert(dp_cgroup_wait_empty(root, "container", 100) == ERROR_NONE);
+  assert(dp_cgroup_wait_empty(root, "missing", 100) == ERROR_NONE);
+  assert(unlink(events) == 0);
+
+  assert(mkdir(first, 0700) == 0);
+  assert(mkdir(second, 0700) == 0);
+  assert(mkdir(sibling, 0700) == 0);
+  assert(dp_cgroup_remove_tree(root, "container") == ERROR_NONE);
+  assert(access(group, F_OK) == -1 && errno == ENOENT);
+  assert(dp_cgroup_remove_tree(root, "container") == ERROR_NONE);
+  assert(unlink(controllers) == 0);
+  assert(rmdir(root) == 0);
+}
+
 /** Exercise safe prepare, membership, verification, and removal. */
 static void test_filesystem_cgroup_lifecycle(void) {
   char temporary_root[] = "/tmp/yaoci-cgroup.XXXXXX";
@@ -423,4 +472,5 @@ void test_cgroup_suite(void) {
   test_systemd_scope_identity();
   test_cgroup_signal_tree();
   test_cgroup_atomic_kill();
+  test_cgroup_tree_cleanup();
 }

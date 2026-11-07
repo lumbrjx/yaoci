@@ -150,7 +150,10 @@ struct dp_cgroup dp_cgroup_open(const char *root, const char *path) {
       break;
     next.descriptor = openat(current.descriptor, component,
                              O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-    next.error = next.descriptor == -1 ? ERROR_CGROUP_CREATE : ERROR_NONE;
+    if (next.descriptor == -1)
+      next.error = errno == ENOENT ? ERROR_CGROUP_OPEN : ERROR_CGROUP_CREATE;
+    else
+      next.error = ERROR_NONE;
     close(current.descriptor);
     if (next.error) {
       result.error = next.error;

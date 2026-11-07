@@ -4,6 +4,7 @@
 #include <limits.h>
 #include <linux/magic.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,6 +12,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/vfs.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -937,6 +939,25 @@ static void test_process_applies_path_rules(void)
     assert(rmdir(root) == 0);
 }
 
+/** Verify the exit wait returns only after a killed process has exited. */
+static void test_wait_for_process_exit(void)
+{
+    pid_t child = fork();
+    int status;
+
+    assert(child >= 0);
+    if (child == 0) {
+        pause();
+        _exit(0);
+    }
+    assert(dp_wait_process_exit(child, 50) == ERROR_PROCESS_TIMEOUT);
+    assert(kill(child, SIGKILL) == 0);
+    assert(dp_wait_process_exit(child, 5000) == ERROR_NONE);
+    assert(waitpid(child, &status, 0) == child);
+    assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+    assert(dp_wait_process_exit(child, 50) == ERROR_NONE);
+}
+
 /** Verify sysctls are written through the container's own /proc/sys. */
 static void test_process_applies_sysctls(void)
 {
@@ -1226,6 +1247,7 @@ void test_process_suite(void)
     test_process_applies_path_rules();
     test_process_applies_readonly_root();
     test_process_applies_sysctls();
+    test_wait_for_process_exit();
     test_process_reports_mount_failure_context();
     test_configured_device_nodes();
     test_standard_device_links();
