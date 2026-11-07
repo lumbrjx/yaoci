@@ -445,6 +445,29 @@ struct dp_mount_result dp_apply_path_rules(int root, char *const *masked,
                                            char *const *readonly,
                                            size_t readonly_count);
 
+/**
+ * Make the rootfs its own private mount so that it can later be remounted
+ * read-only without affecting the host. Returns a descriptor for the new mount.
+ */
+struct dp_fd_result dp_isolate_root(int root, const char *path);
+
+/** Remount only the rootfs mount read-only, leaving configured mounts as is. */
+struct dp_mount_result dp_remount_root_readonly(int root);
+
+/**
+ * Validate namespaced sysctl keys and values for the given namespace set.
+ * Only net.*, fs.mqueue.*, and the System V IPC keys are accepted.
+ */
+enum error_code dp_validate_sysctls(char *const *names, char *const *values,
+                                    size_t count, unsigned namespaces);
+
+/**
+ * Write sysctls through the rootfs's own /proc/sys, which must be mounted.
+ * Resolution is confined beneath root and refuses symlinks.
+ */
+enum error_code dp_apply_sysctls(int root, char *const *names,
+                                 char *const *values, size_t count);
+
 /** Return clone flags required while creating a namespaced child. */
 int dp_namespace_clone_flags(unsigned namespaces);
 

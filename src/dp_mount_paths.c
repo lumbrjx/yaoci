@@ -165,3 +165,30 @@ struct dp_mount_result dp_apply_path_rules(int root, char *const *masked,
     result = apply_rule(root, readonly[index], false);
   return result;
 }
+
+struct dp_fd_result dp_isolate_root(int root, const char *path) {
+  char target[64];
+  enum error_code error = target_name(root, target);
+
+  if (error)
+    return (struct dp_fd_result){-1, error};
+  if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) == -1 ||
+      mount(target, target, NULL, MS_BIND | MS_REC, NULL) == -1)
+    return (struct dp_fd_result){-1, ERROR_MOUNT_APPLY};
+  return dp_reopen_root(root, path);
+}
+
+struct dp_mount_result dp_remount_root_readonly(int root) {
+  struct mount_attr attributes = {.attr_set = MOUNT_ATTR_RDONLY};
+  int saved_errno = 0;
+
+  if (root < 0)
+    return (struct dp_mount_result){ERROR_INVALID_ARGUMENT, 0,
+                                    "remount root", "/"};
+  if (syscall(SYS_mount_setattr, root, "", AT_EMPTY_PATH, &attributes,
+              sizeof(attributes)) == -1)
+    saved_errno = errno;
+  return (struct dp_mount_result){saved_errno ? ERROR_MOUNT_APPLY
+                                              : ERROR_NONE,
+                                  saved_errno, "remount root readonly", "/"};
+}

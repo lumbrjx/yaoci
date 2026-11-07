@@ -111,7 +111,6 @@ static bool unsupported_linux_settings(const oci_config *config) {
          linux->uid_mappings_len != 0 || linux->gid_mappings_len != 0 ||
          unsupported_namespaces(linux) ||
          configured_text(linux->rootfs_propagation) ||
-         (linux->sysctl != NULL && linux->sysctl->len != 0) ||
          configured_text(linux->mount_label) || linux->intel_rdt != NULL ||
          linux->memory_policy != NULL || linux->personality != NULL ||
          linux->time_offsets != NULL || unsupported_resources(linux->resources);
@@ -121,8 +120,7 @@ static bool unsupported_linux_settings(const oci_config *config) {
 static enum error_code validate_supported_settings(const oci_config *config) {
   size_t index;
 
-  if ((config->root->readonly_present && config->root->readonly) ||
-      configured_hooks(config->hooks) || configured_text(config->domainname) ||
+  if (configured_hooks(config->hooks) || configured_text(config->domainname) ||
       unsupported_process_settings(config) || unsupported_linux_settings(config))
     return ERROR_UNSUPPORTED_OCI_CONFIG;
   for (index = 0; index < config->mounts_len; index++) {
@@ -385,6 +383,7 @@ enum error_code validate_config(const oci_config *config) {
   enum error_code error;
   struct process_capabilities capabilities;
   struct seccomp_settings seccomp;
+  struct process_settings process;
   size_t index;
 
   if (config == NULL) {
@@ -445,7 +444,14 @@ enum error_code validate_config(const oci_config *config) {
   if (error)
     return error;
   error = validate_path_rules(config);
-  return error ? error : validate_device_nodes(config);
+  if (error)
+    return error;
+  error = validate_device_nodes(config);
+  if (error)
+    return error;
+  process = config_process(config);
+  return dp_validate_sysctls(process.sysctl_names, process.sysctl_values,
+                             process.sysctl_count, process.namespaces);
 }
 
 void free_config(oci_config *config) {
@@ -492,6 +498,8 @@ struct process_settings config_process(const oci_config *config) {
   settings.hostname = config->hostname;
   settings.terminal = config->process->terminal;
   settings.no_new_privileges = config->process->no_new_privileges;
+  settings.root_readonly =
+      config->root->readonly_present && config->root->readonly;
   settings.oom_score_adj = config->process->oom_score_adj;
   settings.oom_score_adj_configured = config->process->oom_score_adj_present;
   settings.capabilities = config_capabilities(config);
@@ -533,6 +541,11 @@ struct process_settings config_process(const oci_config *config) {
     settings.masked_path_count = config->linux->masked_paths_len;
     settings.readonly_paths = config->linux->readonly_paths;
     settings.readonly_path_count = config->linux->readonly_paths_len;
+    if (config->linux->sysctl != NULL) {
+      settings.sysctl_names = config->linux->sysctl->keys;
+      settings.sysctl_values = config->linux->sysctl->values;
+      settings.sysctl_count = config->linux->sysctl->len;
+    }
     settings.device_count = config->linux->devices_len;
     if (settings.device_count > PROCESS_DEVICE_MAX)
       settings.device_count = PROCESS_DEVICE_MAX;

@@ -103,6 +103,12 @@ void run_process_child(struct process_request request,
     if (reopened.error)
       dp_abort_child(files.errors[1], child_error(reopened.error));
     files.rootfs = reopened.descriptor;
+    if (settings.root_readonly) {
+      reopened = dp_isolate_root(files.rootfs, request.rootfs);
+      if (reopened.error)
+        dp_abort_child(files.errors[1], child_error(reopened.error));
+      files.rootfs = reopened.descriptor;
+    }
     mounted = dp_apply_mounts(files.rootfs, settings.mounts,
                               settings.mount_count);
     if (mounted.error)
@@ -119,12 +125,21 @@ void run_process_child(struct process_request request,
                               settings.device_count);
     if (error)
       dp_abort_child(files.errors[1], child_error(error));
+    error = dp_apply_sysctls(files.rootfs, settings.sysctl_names,
+                             settings.sysctl_values, settings.sysctl_count);
+    if (error)
+      dp_abort_child(files.errors[1], child_error(error));
     mounted = dp_apply_path_rules(files.rootfs, settings.masked_paths,
                                   settings.masked_path_count,
                                   settings.readonly_paths,
                                   settings.readonly_path_count);
     if (mounted.error)
       dp_abort_child(files.errors[1], mount_report(mounted));
+    if (settings.root_readonly) {
+      mounted = dp_remount_root_readonly(files.rootfs);
+      if (mounted.error)
+        dp_abort_child(files.errors[1], mount_report(mounted));
+    }
   } else if (settings.device_count != 0) {
     dp_abort_child(files.errors[1], child_error(ERROR_DEVICE_CONFIG));
   }

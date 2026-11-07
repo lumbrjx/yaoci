@@ -253,6 +253,35 @@ static void test_config_is_loaded(void)
     free_config(config);
 }
 
+/** Verify sysctl keys are restricted to namespaced settings and namespaces. */
+static void test_sysctl_validation(void)
+{
+    char *ports[] = {"net.ipv4.ip_unprivileged_port_start"};
+    char *zero[] = {"0"};
+    char *mqueue[] = {"fs.mqueue.msg_max"};
+    char *kernel[] = {"kernel.shmmax"};
+    char *escape[] = {"net..ipv4"};
+    char *traversal[] = {"net.ipv4/../../x"};
+    char *host[] = {"vm.swappiness"};
+    unsigned all = DP_NAMESPACE_MOUNT | DP_NAMESPACE_NETWORK | DP_NAMESPACE_IPC;
+
+    assert(dp_validate_sysctls(NULL, NULL, 0, 0) == ERROR_NONE);
+    assert(dp_validate_sysctls(ports, zero, 1, all) == ERROR_NONE);
+    assert(dp_validate_sysctls(mqueue, zero, 1, all) == ERROR_NONE);
+    assert(dp_validate_sysctls(kernel, zero, 1, all) == ERROR_NONE);
+    assert(dp_validate_sysctls(ports, zero, 1, all & ~DP_NAMESPACE_NETWORK) ==
+           ERROR_SYSCTL_CONFIG);
+    assert(dp_validate_sysctls(kernel, zero, 1, all & ~DP_NAMESPACE_IPC) ==
+           ERROR_SYSCTL_CONFIG);
+    assert(dp_validate_sysctls(ports, zero, 1, all & ~DP_NAMESPACE_MOUNT) ==
+           ERROR_SYSCTL_CONFIG);
+    assert(dp_validate_sysctls(escape, zero, 1, all) == ERROR_SYSCTL_CONFIG);
+    assert(dp_validate_sysctls(traversal, zero, 1, all) ==
+           ERROR_SYSCTL_CONFIG);
+    assert(dp_validate_sysctls(host, zero, 1, all) == ERROR_SYSCTL_CONFIG);
+    assert(dp_validate_sysctls(NULL, NULL, 1, all) == ERROR_SYSCTL_CONFIG);
+}
+
 /** Reject recognized OCI settings until their behavior is implemented. */
 static void test_unsupported_config_settings(void)
 {
@@ -271,7 +300,6 @@ static void test_unsupported_config_settings(void)
         .uid_mappings = mappings, .uid_mappings_len = 1};
     runtime_spec_schema_defs_mount *mounts[] = {&mount};
     runtime_spec_schema_config_linux_net_devices net_devices = {.len = 1};
-    json_map_string_string sysctl = {.len = 1};
     json_map_string_string unified = {.len = 1};
     runtime_spec_schema_config_linux_resources_network network = {0};
     runtime_spec_schema_config_linux_resources_rdma rdma = {.len = 1};
@@ -288,9 +316,11 @@ static void test_unsupported_config_settings(void)
 
     config->root->readonly = true;
     config->root->readonly_present = 1;
-    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    assert(validate_config(config) == ERROR_NONE);
+    assert(config_process(config).root_readonly);
     config->root->readonly = false;
     config->root->readonly_present = 0;
+    assert(!config_process(config).root_readonly);
 
     config->hooks = &lifecycle;
     assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
@@ -361,9 +391,6 @@ static void test_unsupported_config_settings(void)
     linux_config.rootfs_propagation = "rshared";
     assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
     linux_config.rootfs_propagation = NULL;
-    linux_config.sysctl = &sysctl;
-    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
-    linux_config.sysctl = NULL;
     linux_config.resources = &resources;
     resources.unified = &unified;
     assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
@@ -1541,6 +1568,7 @@ void test_basic_suite(void)
     test_unsupported_options();
     test_invalid_config_is_rejected();
     test_config_is_loaded();
+    test_sysctl_validation();
     test_unsupported_config_settings();
     test_hostname_config();
     test_mount_config_is_borrowed();

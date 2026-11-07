@@ -31,6 +31,11 @@ static enum error_code validate_request(struct process_request request) {
       (settings.mount_count != 0 &&
        !(settings.namespaces & DP_NAMESPACE_MOUNT)))
     return ERROR_MOUNT_CONFIG;
+  if (settings.root_readonly && !(settings.namespaces & DP_NAMESPACE_MOUNT))
+    return ERROR_MOUNT_CONFIG;
+  if (dp_validate_sysctls(settings.sysctl_names, settings.sysctl_values,
+                          settings.sysctl_count, settings.namespaces))
+    return ERROR_SYSCTL_CONFIG;
   if ((settings.masked_path_count != 0 ||
        settings.readonly_path_count != 0) &&
       !(settings.namespaces & DP_NAMESPACE_MOUNT))

@@ -937,6 +937,112 @@ static void test_process_applies_path_rules(void)
     assert(rmdir(root) == 0);
 }
 
+/** Verify sysctls are written through the container's own /proc/sys. */
+static void test_process_applies_sysctls(void)
+{
+    char root[] = "/tmp/yaoci-sysctl.XXXXXX";
+    char proc[PATH_MAX];
+    char *arguments[] = {"/not-started", NULL};
+    char *names[] = {"net.ipv4.ip_unprivileged_port_start",
+                     "net.ipv4.ping_group_range"};
+    char *values[] = {"0", "0 0"};
+    char *invalid[] = {"0", "not-a-range"};
+    struct process_settings settings = {
+        .arguments = arguments,
+        .directory = "/",
+        .mounts = {{.source = "proc",
+                    .destination = "/proc",
+                    .filesystem = "proc"}},
+        .mount_count = 1,
+        .sysctl_names = names,
+        .sysctl_values = values,
+        .sysctl_count = 2,
+        .namespaces = DP_NAMESPACE_MOUNT | DP_NAMESPACE_NETWORK |
+                      DP_NAMESPACE_PID};
+    struct process_request request = {.settings = settings, .rootfs = "/"};
+    struct process_result created;
+
+    /* A key outside its namespace is rejected before any process starts. */
+    settings.namespaces &= ~DP_NAMESPACE_NETWORK;
+    request.settings = settings;
+    assert(create_process(request).error == ERROR_SYSCTL_CONFIG);
+    settings.namespaces |= DP_NAMESPACE_NETWORK;
+    if (geteuid() != 0)
+        return;
+    assert(mkdtemp(root) != NULL);
+    assert(snprintf(proc, sizeof(proc), "%s/proc", root) > 0);
+    assert(mkdir(proc, 0755) == 0);
+    request.settings = settings;
+    request.rootfs = root;
+
+    created = create_process(request);
+    assert(created.error == ERROR_NONE);
+    assert(terminate_process(created.process) == ERROR_NONE);
+
+    /* The kernel rejects the value, and CREATE reports the failure. */
+    settings.sysctl_values = invalid;
+    request.settings = settings;
+    assert(create_process(request).error == ERROR_SYSCTL_APPLY);
+    assert(rmdir(proc) == 0);
+    assert(rmdir(root) == 0);
+}
+
+/** Verify a read-only rootfs leaves configured mounts writable. */
+static void test_process_applies_readonly_root(void)
+{
+    char root[] = "/tmp/yaoci-readonly-root.XXXXXX";
+    char scratch[PATH_MAX];
+    char child_path[PATH_MAX + 64];
+    char *arguments[] = {"/not-started", NULL};
+    struct process_settings settings = {
+        .arguments = arguments,
+        .directory = "/",
+        .mounts = {{.source = "tmpfs",
+                    .destination = "/scratch",
+                    .filesystem = "tmpfs"}},
+        .mount_count = 1,
+        .root_readonly = true};
+    struct process_request request = {.settings = settings, .rootfs = root};
+    struct process_result created;
+    int descriptor;
+
+    settings.namespaces = 0;
+    request.settings = settings;
+    request.rootfs = "/";
+    assert(create_process(request).error == ERROR_MOUNT_CONFIG);
+    if (geteuid() != 0)
+        return;
+    settings.namespaces = DP_NAMESPACE_MOUNT;
+    request.settings = settings;
+    assert(mkdtemp(root) != NULL);
+    request.rootfs = root;
+    assert(snprintf(scratch, sizeof(scratch), "%s/scratch", root) > 0);
+    assert(mkdir(scratch, 0755) == 0);
+
+    created = create_process(request);
+    assert(created.error == ERROR_NONE);
+    assert(snprintf(child_path, sizeof(child_path), "/proc/%lld/root/new",
+                    (long long)created.process.id) > 0);
+    assert(open(child_path, O_WRONLY | O_CREAT, 0600) == -1 &&
+           errno == EROFS);
+    assert(snprintf(child_path, sizeof(child_path),
+                    "/proc/%lld/root/scratch/new",
+                    (long long)created.process.id) > 0);
+    descriptor = open(child_path, O_WRONLY | O_CREAT, 0600);
+    assert(descriptor >= 0);
+    assert(close(descriptor) == 0);
+    assert(terminate_process(created.process) == ERROR_NONE);
+
+    /* The host's view of the rootfs must stay writable. */
+    assert(snprintf(child_path, sizeof(child_path), "%s/host-write", root) > 0);
+    descriptor = open(child_path, O_WRONLY | O_CREAT, 0600);
+    assert(descriptor >= 0);
+    assert(close(descriptor) == 0);
+    assert(unlink(child_path) == 0);
+    assert(rmdir(scratch) == 0);
+    assert(rmdir(root) == 0);
+}
+
 static void test_process_reports_mount_failure_context(void)
 {
     char temporary_root[] = "/tmp/yaoci-mount-error.XXXXXX";
@@ -1118,6 +1224,8 @@ void test_process_suite(void)
     test_pid_namespace_process_reaches_created_state();
     test_process_applies_filesystem_mounts();
     test_process_applies_path_rules();
+    test_process_applies_readonly_root();
+    test_process_applies_sysctls();
     test_process_reports_mount_failure_context();
     test_configured_device_nodes();
     test_standard_device_links();
