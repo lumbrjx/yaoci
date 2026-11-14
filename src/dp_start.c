@@ -56,15 +56,30 @@ static enum error_code wait_for_execution(int descriptor,
              : ERROR_PROCESS_START;
 }
 
-enum error_code dp_resume_process(pid_t process, int execution_channel,
+enum error_code dp_resume_process(const struct dp_process_handle *handle,
+                                  pid_t process, int execution_channel,
                                   unsigned timeout_ms) {
-  struct dp_fd_result channel =
-      open_execution_channel(process, execution_channel);
+  struct dp_fd_result channel;
   enum error_code error;
 
+  if (handle == NULL || handle->descriptor < 0)
+    return ERROR_INVALID_ARGUMENT;
+  channel = open_execution_channel(process, execution_channel);
   if (channel.error)
     return channel.error;
-  error = dp_signal(process, SIGCONT);
+  /*
+   * The channel was opened through the numeric PID. A process that has not
+   * exited cannot have had its PID reused, so a still-quiet handle proves the
+   * descriptor came from the validated process.
+   */
+  error = dp_wait_handle_exit(handle, 0);
+  if (error == ERROR_NONE) {
+    dp_close(channel.descriptor);
+    return ERROR_PROCESS_NOT_FOUND;
+  }
+  error = error == ERROR_PROCESS_TIMEOUT ? ERROR_NONE : error;
+  if (!error)
+    error = dp_signal_handle(handle, SIGCONT);
   if (!error)
     error = wait_for_execution(channel.descriptor, timeout_ms);
   if (dp_close(channel.descriptor) && !error)

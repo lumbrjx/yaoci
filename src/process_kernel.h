@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <sys/types.h>
 
+#include "yaoci/dp.h"
 #include "yaoci/errors.h"
 #include "yaoci/process.h"
 
@@ -22,6 +23,13 @@ enum error_code wait_process_stopped(pid_t process);
 
 /** Kill a child process and collect its exit status. */
 enum error_code terminate_child_process(pid_t process);
+
+/**
+ * Kill the exact process a handle refers to and wait until it has exited.
+ * Works for children (reaped) and for processes this runtime does not own.
+ */
+enum error_code terminate_verified_process(
+    const struct dp_process_handle *handle, pid_t process);
 
 /** Collect a child that has already terminated. */
 enum error_code collect_child_process(pid_t process);

@@ -367,8 +367,53 @@ enum error_code dp_wait_process_exit(pid_t process, unsigned timeout_ms);
 /** Deliver a signal to a process with bounded EINTR retry. */
 enum error_code dp_signal(pid_t process, int signal);
 
-/** Resume a stopped process and confirm that program execution succeeded. */
-enum error_code dp_resume_process(pid_t process, int execution_channel,
+/** Liveness of a process identity checked through a stable handle. */
+enum dp_process_state {
+  /** Exited, reaped, or its PID now belongs to a different process. */
+  DP_PROCESS_GONE,
+  DP_PROCESS_ALIVE,
+  /** Exited but not yet collected by its parent. */
+  DP_PROCESS_ZOMBIE,
+};
+
+/**
+ * A pidfd that refers to exactly one process, never to a recycled PID.
+ * descriptor is -1 when state is DP_PROCESS_GONE or error is set.
+ */
+struct dp_process_handle {
+  int descriptor;
+  enum dp_process_state state;
+  enum error_code error;
+};
+
+/**
+ * Open a pidfd first, then confirm the process still has the saved start time
+ * while holding it. A missing process or a different start time is reported
+ * as DP_PROCESS_GONE, so a caller can never act on a reused PID.
+ */
+struct dp_process_handle dp_open_process(pid_t process, uint64_t started_at);
+
+/** Close a handle's descriptor and mark it unusable. */
+void dp_close_process(struct dp_process_handle *handle);
+
+/**
+ * Signal exactly the process the handle refers to. A process that exited
+ * since validation yields ERROR_PROCESS_NOT_FOUND and no signal is sent.
+ */
+enum error_code dp_signal_handle(const struct dp_process_handle *handle,
+                                 int signal);
+
+/** Wait until the handle's process has exited; works for non-children. */
+enum error_code dp_wait_handle_exit(const struct dp_process_handle *handle,
+                                    unsigned timeout_ms);
+
+/**
+ * Resume a stopped process through its handle and confirm that program
+ * execution succeeded. The execution channel is opened through the PID and
+ * accepted only if the handle shows the process was still the same one.
+ */
+enum error_code dp_resume_process(const struct dp_process_handle *handle,
+                                  pid_t process, int execution_channel,
                                   unsigned timeout_ms);
 
 /** Wait for one child event until the supplied timeout expires. */

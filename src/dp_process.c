@@ -64,26 +64,94 @@ struct dp_fd_result dp_open_pidfd(int64_t process) {
   return result;
 }
 
-enum error_code dp_wait_process_exit(pid_t process, unsigned timeout_ms) {
-  struct dp_fd_result handle = dp_open_pidfd(process);
-  struct pollfd event;
+/** Wait for a pidfd to become readable, which means its process exited. */
+static enum error_code poll_exit(int descriptor, unsigned timeout_ms) {
+  struct pollfd event = {.fd = descriptor, .events = POLLIN};
   int result = -1;
   int attempt;
 
-  if (handle.error == ERROR_PROCESS_NOT_FOUND)
-    return ERROR_NONE;
-  if (handle.error)
-    return handle.error;
-  event = (struct pollfd){.fd = handle.descriptor, .events = POLLIN};
   for (attempt = 0; attempt < 3; attempt++) {
     result = poll(&event, 1, (int)timeout_ms);
     if (result >= 0 || errno != EINTR)
       break;
   }
-  close(handle.descriptor);
   if (result == 0)
     return ERROR_PROCESS_TIMEOUT;
   return result < 0 ? ERROR_PROCESS_CLEANUP : ERROR_NONE;
+}
+
+enum error_code dp_wait_process_exit(pid_t process, unsigned timeout_ms) {
+  struct dp_fd_result handle = dp_open_pidfd(process);
+  enum error_code error;
+
+  if (handle.error == ERROR_PROCESS_NOT_FOUND)
+    return ERROR_NONE;
+  if (handle.error)
+    return handle.error;
+  error = poll_exit(handle.descriptor, timeout_ms);
+  close(handle.descriptor);
+  return error;
+}
+
+struct dp_process_handle dp_open_process(pid_t process, uint64_t started_at) {
+  struct dp_process_handle handle = {-1, DP_PROCESS_GONE, ERROR_NONE};
+  struct dp_fd_result opened = dp_open_pidfd(process);
+  struct dp_process_info observed;
+
+  if (opened.error == ERROR_PROCESS_NOT_FOUND)
+    return handle;
+  if (opened.error) {
+    handle.error = opened.error;
+    return handle;
+  }
+  /* The start time is read while the pidfd is held. */
+  observed = dp_inspect_process(process);
+  if (observed.error == ERROR_PROCESS_NOT_FOUND ||
+      (!observed.error && observed.started_at != started_at)) {
+    close(opened.descriptor);
+    return handle;
+  }
+  if (observed.error) {
+    close(opened.descriptor);
+    handle.error = observed.error;
+    return handle;
+  }
+  handle.descriptor = opened.descriptor;
+  handle.state = observed.zombie ? DP_PROCESS_ZOMBIE : DP_PROCESS_ALIVE;
+  return handle;
+}
+
+void dp_close_process(struct dp_process_handle *handle) {
+  if (handle == NULL)
+    return;
+  if (handle->descriptor >= 0)
+    close(handle->descriptor);
+  handle->descriptor = -1;
+  handle->state = DP_PROCESS_GONE;
+}
+
+enum error_code dp_signal_handle(const struct dp_process_handle *handle,
+                                 int signal) {
+  int attempt;
+
+  if (handle == NULL || handle->descriptor < 0 || signal <= 0)
+    return ERROR_INVALID_ARGUMENT;
+  for (attempt = 0; attempt < 3; attempt++) {
+    if (pidfd_send_signal(handle->descriptor, signal, NULL, 0) == 0)
+      return ERROR_NONE;
+    if (errno == ESRCH)
+      return ERROR_PROCESS_NOT_FOUND;
+    if (errno != EINTR)
+      break;
+  }
+  return ERROR_PROCESS_SIGNAL;
+}
+
+enum error_code dp_wait_handle_exit(const struct dp_process_handle *handle,
+                                    unsigned timeout_ms) {
+  if (handle == NULL || handle->descriptor < 0)
+    return ERROR_INVALID_ARGUMENT;
+  return poll_exit(handle->descriptor, timeout_ms);
 }
 
 enum error_code dp_signal(pid_t process, int signal) {

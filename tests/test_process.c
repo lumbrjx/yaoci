@@ -1000,6 +1000,92 @@ static void test_process_applies_path_rules(void)
     assert(rmdir(root) == 0);
 }
 
+/** Verify a process handle never acts on a recycled or mismatched PID. */
+static void test_process_handle_identity(void)
+{
+    pid_t child = fork();
+    struct dp_process_info observed;
+    struct dp_process_handle handle;
+    struct process_identity identity;
+    int status;
+
+    assert(child >= 0);
+    if (child == 0) {
+        pause();
+        _exit(0);
+    }
+    observed = dp_inspect_process(child);
+    assert(observed.error == ERROR_NONE);
+    identity = (struct process_identity){child, observed.started_at};
+
+    /* The saved start time must match; a different one is another process. */
+    handle = dp_open_process(child, observed.started_at + 1);
+    assert(handle.error == ERROR_NONE && handle.state == DP_PROCESS_GONE &&
+           handle.descriptor == -1);
+    assert(signal_process((struct process_identity){child,
+                                                    observed.started_at + 1},
+                          "TERM") == ERROR_PROCESS_NOT_FOUND);
+    assert(check_process((struct process_identity){child,
+                                                   observed.started_at + 1})
+               .status == PROCESS_GONE);
+    assert(kill(child, 0) == 0);
+
+    handle = dp_open_process(child, observed.started_at);
+    assert(handle.error == ERROR_NONE && handle.state == DP_PROCESS_ALIVE);
+    assert(check_process(identity).status == PROCESS_ALIVE);
+
+    /* After exit and reaping, a signal through the handle reaches nobody. */
+    assert(kill(child, SIGKILL) == 0);
+    assert(dp_wait_handle_exit(&handle, 5000) == ERROR_NONE);
+    assert(waitpid(child, &status, 0) == child);
+    assert(dp_signal_handle(&handle, SIGTERM) == ERROR_PROCESS_NOT_FOUND);
+    dp_close_process(&handle);
+    assert(handle.descriptor == -1);
+    assert(dp_open_process(child, observed.started_at).state ==
+           DP_PROCESS_GONE);
+    assert(signal_process(identity, "TERM") == ERROR_PROCESS_NOT_FOUND);
+}
+
+/** Verify forced termination of a process that is not our child. */
+static void test_terminate_foreign_process(void)
+{
+    int channel[2];
+    pid_t parent;
+    pid_t target = 0;
+    struct dp_process_info observed;
+    struct process_identity identity;
+    int status;
+
+    assert(pipe(channel) == 0);
+    parent = fork();
+    assert(parent >= 0);
+    if (parent == 0) {
+        pid_t grandchild = fork();
+
+        if (grandchild == 0) {
+            pause();
+            _exit(0);
+        }
+        assert(write(channel[1], &grandchild, sizeof(grandchild)) ==
+               (ssize_t)sizeof(grandchild));
+        pause();
+        _exit(0);
+    }
+    assert(read(channel[0], &target, sizeof(target)) == (ssize_t)sizeof(target));
+    observed = dp_inspect_process(target);
+    assert(observed.error == ERROR_NONE);
+    identity = (struct process_identity){target, observed.started_at};
+
+    /* The target is a grandchild, so waitpid cannot be used to reap it. */
+    assert(terminate_process(identity) == ERROR_NONE);
+    assert(dp_wait_process_exit(target, 1000) == ERROR_NONE);
+
+    assert(kill(parent, SIGKILL) == 0);
+    assert(waitpid(parent, &status, 0) == parent);
+    assert(close(channel[0]) == 0);
+    assert(close(channel[1]) == 0);
+}
+
 /** Join a process's mount namespace and report whether a path is visible. */
 static int path_visible_in_namespace(pid_t process, const char *path)
 {
@@ -1379,6 +1465,8 @@ void test_process_suite(void)
     test_process_applies_readonly_root();
     test_process_applies_sysctls();
     test_wait_for_process_exit();
+    test_process_handle_identity();
+    test_terminate_foreign_process();
     test_process_enters_root_by_pivot();
     test_process_reports_mount_failure_context();
     test_configured_device_nodes();

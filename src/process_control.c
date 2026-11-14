@@ -39,56 +39,68 @@ static enum error_code signal_number(const char *name, int *number) {
   return ERROR_NONE;
 }
 
+/**
+ * Open a handle to the persisted process. A zombie is collected when it is a
+ * child, and then reported as gone, matching the previous behavior.
+ */
+static enum error_code open_identity(struct process_identity process,
+                                     struct dp_process_handle *handle) {
+  enum error_code error = ERROR_NONE;
+
+  if (process.id <= 0)
+    return ERROR_INVALID_ARGUMENT;
+  *handle = dp_open_process(process.id, process.started_at);
+  if (handle->error)
+    return handle->error;
+  if (handle->state == DP_PROCESS_ZOMBIE) {
+    dp_close_process(handle);
+    error = collect_child_process(process.id);
+  }
+  return error;
+}
+
 struct process_check check_process(struct process_identity process) {
   struct process_check result = {PROCESS_GONE, ERROR_NONE};
-  struct process_observation observed;
+  struct dp_process_handle handle;
 
-  if (process.id <= 0) {
-    result.error = ERROR_INVALID_ARGUMENT;
-    return result;
-  }
-  observed = observe_process(process.id);
-  if (observed.error == ERROR_PROCESS_NOT_FOUND)
-    return result;
-  if (observed.error) {
-    result.error = observed.error;
-    return result;
-  }
-  if (observed.zombie) {
-    result.error = collect_child_process(process.id);
-    return result;
-  }
-  if (observed.identity.started_at == process.started_at)
+  result.error = open_identity(process, &handle);
+  if (!result.error && handle.state == DP_PROCESS_ALIVE)
     result.status = PROCESS_ALIVE;
+  dp_close_process(&handle);
   return result;
 }
 
 enum error_code start_process(struct process_identity process,
                               int execution_channel) {
-  struct process_check check = check_process(process);
+  struct dp_process_handle handle;
+  enum error_code error = open_identity(process, &handle);
 
-  if (check.error)
-    return check.error;
-  if (check.status == PROCESS_GONE)
+  if (error)
+    return error;
+  if (handle.state != DP_PROCESS_ALIVE)
     return ERROR_PROCESS_NOT_FOUND;
-  return dp_resume_process(process.id, execution_channel, 5000U);
+  error = dp_resume_process(&handle, process.id, execution_channel, 5000U);
+  dp_close_process(&handle);
+  return error;
 }
 
 enum error_code signal_process(struct process_identity process,
                                const char *signal_name) {
-  struct process_check check;
+  struct dp_process_handle handle;
   enum error_code error;
   int number;
 
   error = signal_number(signal_name, &number);
   if (error)
     return error;
-  check = check_process(process);
-  if (check.error)
-    return check.error;
-  if (check.status == PROCESS_GONE)
+  error = open_identity(process, &handle);
+  if (error)
+    return error;
+  if (handle.state != DP_PROCESS_ALIVE)
     return ERROR_PROCESS_NOT_FOUND;
-  return dp_signal(process.id, number);
+  error = dp_signal_handle(&handle, number);
+  dp_close_process(&handle);
+  return error;
 }
 
 enum error_code signal_processes(struct process_identity process,
@@ -110,11 +122,14 @@ enum error_code signal_processes(struct process_identity process,
 }
 
 enum error_code terminate_process(struct process_identity process) {
-  struct process_check check = check_process(process);
+  struct dp_process_handle handle;
+  enum error_code error = open_identity(process, &handle);
 
-  if (check.error)
-    return check.error;
-  if (check.status == PROCESS_GONE)
+  if (error)
+    return error;
+  if (handle.state != DP_PROCESS_ALIVE)
     return collect_child_process(process.id);
-  return terminate_child_process(process.id);
+  error = terminate_verified_process(&handle, process.id);
+  dp_close_process(&handle);
+  return error;
 }

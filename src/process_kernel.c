@@ -42,6 +42,22 @@ enum error_code terminate_child_process(pid_t process) {
                                          : ERROR_PROCESS_CLEANUP;
 }
 
+enum error_code terminate_verified_process(
+    const struct dp_process_handle *handle, pid_t process) {
+  enum error_code error = dp_signal_handle(handle, SIGKILL);
+  struct dp_wait_result waited;
+
+  if (error && error != ERROR_PROCESS_NOT_FOUND)
+    return ERROR_PROCESS_CLEANUP;
+  waited = dp_wait(process, false, CHILD_WAIT_TIMEOUT_MS);
+  if (waited.state == DP_WAIT_EVENT)
+    return ERROR_NONE;
+  if (waited.state == DP_WAIT_NO_CHILD)
+    return dp_wait_handle_exit(handle, CHILD_WAIT_TIMEOUT_MS);
+  return waited.state == DP_WAIT_TIMEOUT ? ERROR_PROCESS_TIMEOUT
+                                         : ERROR_PROCESS_CLEANUP;
+}
+
 enum error_code collect_child_process(pid_t process) {
   struct dp_wait_result waited =
       dp_wait(process, false, CHILD_REAP_TIMEOUT_MS);
