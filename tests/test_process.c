@@ -839,6 +839,116 @@ static void test_process_applies_filesystem_mounts(void)
     assert(rmdir(temporary_root) == 0);
 }
 
+/** Build "<base>/<name>" for fixture setup. */
+static void join_path(char *out, size_t size, const char *base,
+                      const char *name)
+{
+    assert(snprintf(out, size, "%s/%s", base, name) > 0);
+}
+
+/** Verify mount destinations resolve symlinks inside the rootfs only. */
+static void test_mount_destination_symlinks(void)
+{
+    char temporary_root[] = "/tmp/yaoci-symlink.XXXXXX";
+    char rootfs[PATH_MAX];
+    char path[PATH_MAX];
+    char link[PATH_MAX];
+    char child_path[PATH_MAX + 64];
+    char *arguments[] = {"/not-started", NULL};
+    struct process_settings settings = {
+        .arguments = arguments,
+        .directory = "/",
+        .mounts = {{.source = "tmpfs",
+                    .destination = "/var/run/secrets",
+                    .filesystem = "tmpfs"},
+                   {.source = "tmpfs",
+                    .destination = "/evil/yaoci-escape-probe",
+                    .filesystem = "tmpfs"},
+                   {.source = "tmpfs",
+                    .destination = "/up/yaoci-up-probe",
+                    .filesystem = "tmpfs"}},
+        .mount_count = 3,
+        .namespaces = DP_NAMESPACE_MOUNT};
+    struct process_request request;
+    struct process_result created;
+    struct statfs filesystem;
+
+    if (geteuid() != 0)
+        return;
+    assert(mkdtemp(temporary_root) != NULL);
+    join_path(rootfs, sizeof(rootfs), temporary_root, "rootfs");
+    assert(mkdir(rootfs, 0700) == 0);
+    join_path(path, sizeof(path), rootfs, "var");
+    assert(mkdir(path, 0755) == 0);
+    join_path(path, sizeof(path), rootfs, "run");
+    assert(mkdir(path, 0755) == 0);
+    join_path(path, sizeof(path), rootfs, "etc");
+    assert(mkdir(path, 0755) == 0);
+    /* The common image layout: /var/run is an absolute link to /run. */
+    join_path(link, sizeof(link), rootfs, "var/run");
+    assert(symlink("/run", link) == 0);
+    /* An absolute link to /etc and a link climbing out with "..". */
+    join_path(link, sizeof(link), rootfs, "evil");
+    assert(symlink("/etc", link) == 0);
+    join_path(link, sizeof(link), rootfs, "up");
+    assert(symlink("../../..", link) == 0);
+    request = (struct process_request){.settings = settings,
+                                       .rootfs = rootfs};
+
+    created = create_process(request);
+    assert(created.error == ERROR_NONE);
+    assert(snprintf(child_path, sizeof(child_path),
+                    "/proc/%lld/root/run/secrets",
+                    (long long)created.process.id) > 0);
+    assert(statfs(child_path, &filesystem) == 0);
+    assert((unsigned long)filesystem.f_type == TMPFS_MAGIC);
+    assert(snprintf(child_path, sizeof(child_path),
+                    "/proc/%lld/root/etc/yaoci-escape-probe",
+                    (long long)created.process.id) > 0);
+    assert(statfs(child_path, &filesystem) == 0);
+    assert((unsigned long)filesystem.f_type == TMPFS_MAGIC);
+    assert(snprintf(child_path, sizeof(child_path),
+                    "/proc/%lld/root/yaoci-up-probe",
+                    (long long)created.process.id) > 0);
+    assert(statfs(child_path, &filesystem) == 0);
+    assert((unsigned long)filesystem.f_type == TMPFS_MAGIC);
+    assert(terminate_process(created.process) == ERROR_NONE);
+
+    /* The mount points were created inside the rootfs, not on the host. */
+    assert(access("/etc/yaoci-escape-probe", F_OK) == -1 &&
+           errno == ENOENT);
+    join_path(path, sizeof(path), rootfs, "run/secrets");
+    assert(rmdir(path) == 0);
+    join_path(path, sizeof(path), rootfs, "etc/yaoci-escape-probe");
+    assert(rmdir(path) == 0);
+    join_path(path, sizeof(path), rootfs, "yaoci-up-probe");
+    assert(rmdir(path) == 0);
+
+    /* A dangling link cannot be followed, so it is rejected. */
+    join_path(link, sizeof(link), rootfs, "dangling");
+    assert(symlink("/nowhere", link) == 0);
+    settings.mounts[0].destination = "/dangling/x";
+    settings.mount_count = 1;
+    request.settings = settings;
+    assert(create_process(request).error == ERROR_MOUNT_DESTINATION);
+
+    assert(unlink(link) == 0);
+    join_path(link, sizeof(link), rootfs, "up");
+    assert(unlink(link) == 0);
+    join_path(link, sizeof(link), rootfs, "evil");
+    assert(unlink(link) == 0);
+    join_path(link, sizeof(link), rootfs, "var/run");
+    assert(unlink(link) == 0);
+    join_path(path, sizeof(path), rootfs, "var");
+    assert(rmdir(path) == 0);
+    join_path(path, sizeof(path), rootfs, "run");
+    assert(rmdir(path) == 0);
+    join_path(path, sizeof(path), rootfs, "etc");
+    assert(rmdir(path) == 0);
+    assert(rmdir(rootfs) == 0);
+    assert(rmdir(temporary_root) == 0);
+}
+
 /** Verify a read-only bind keeps nosuid, nodev, and noexec from its source. */
 static void test_bind_keeps_source_restrictions(void)
 {
@@ -1461,6 +1571,7 @@ void test_process_suite(void)
     test_pid_namespace_process_reaches_created_state();
     test_process_applies_filesystem_mounts();
     test_bind_keeps_source_restrictions();
+    test_mount_destination_symlinks();
     test_process_applies_path_rules();
     test_process_applies_readonly_root();
     test_process_applies_sysctls();

@@ -5,12 +5,14 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/magic.h>
+#include <linux/openat2.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/syscall.h>
 #include <sys/vfs.h>
 #include <unistd.h>
 
@@ -193,71 +195,85 @@ static enum error_code next_destination_component(
   return ERROR_NONE;
 }
 
-/** Open or create one directory below a trusted parent descriptor. */
-static struct dp_fd_result open_mount_directory(int parent, const char *name) {
-  int descriptor;
+/** Open a path below root, following symlinks only inside that root. */
+static int open_in_root(int root, const char *path, unsigned long flags) {
+  struct open_how how = {.flags = flags | O_CLOEXEC,
+                         .resolve = RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS};
 
-  if (mkdirat(parent, name, 0755) == -1 && errno != EEXIST)
-    return (struct dp_fd_result){-1, ERROR_MOUNT_DESTINATION};
-  descriptor =
-      openat(parent, name, O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-  return descriptor < 0
-             ? (struct dp_fd_result){-1, ERROR_MOUNT_DESTINATION}
-             : (struct dp_fd_result){descriptor, ERROR_NONE};
+  return (int)syscall(SYS_openat2, root, path, &how, sizeof(how));
 }
 
-/** Open or create one regular-file bind destination. */
-static struct dp_fd_result open_mount_file(int parent, const char *name) {
-  struct stat metadata;
+/** Create one missing destination component inside its resolved parent. */
+static bool create_destination(int parent, const char *name, bool file) {
   int created;
-  int descriptor = openat(parent, name, O_PATH | O_CLOEXEC | O_NOFOLLOW);
 
-  if (descriptor < 0 && errno == ENOENT) {
-    created = openat(parent, name,
-                     O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
-                     0644);
-    if (created < 0)
-      return (struct dp_fd_result){-1, ERROR_MOUNT_DESTINATION};
-    if (close(created) == -1)
-      return (struct dp_fd_result){-1, ERROR_MOUNT_DESTINATION};
-    descriptor = openat(parent, name, O_PATH | O_CLOEXEC | O_NOFOLLOW);
-  }
-  if (descriptor < 0 || fstat(descriptor, &metadata) == -1 ||
-      !S_ISREG(metadata.st_mode)) {
-    if (descriptor >= 0)
-      close(descriptor);
-    return (struct dp_fd_result){-1, ERROR_MOUNT_DESTINATION};
-  }
-  return (struct dp_fd_result){descriptor, ERROR_NONE};
+  if (!file)
+    return mkdirat(parent, name, 0755) == 0;
+  created = openat(parent, name,
+                   O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
+                   0644);
+  return created >= 0 && close(created) == 0;
 }
 
-/** Create and open a safe mount destination below the rootfs. */
+/**
+ * Create and open a mount destination below the rootfs. Symlinks in the path
+ * are followed as if the rootfs were /, so an absolute link such as
+ * /var/run -> /run lands inside the container and can never reach the host.
+ * A dangling link, or a component of the wrong type, is rejected.
+ */
 static struct dp_fd_result open_mount_destination(int root, const char *path,
                                                   bool directory) {
-  struct dp_fd_result current;
+  char prefix[PATH_MAX];
+  size_t length = 0;
   const char *cursor = path;
   char component[NAME_MAX + 1];
+  struct dp_fd_result current = {-1, ERROR_NONE};
   bool last = false;
 
   if (root < 0 || path == NULL || path[0] != '/' || path[1] == '\0')
     return (struct dp_fd_result){-1, ERROR_MOUNT_DESTINATION};
   current.descriptor = fcntl(root, F_DUPFD_CLOEXEC, 3);
-  current.error = current.descriptor < 0 ? ERROR_MOUNT_DESTINATION : ERROR_NONE;
+  if (current.descriptor < 0)
+    return (struct dp_fd_result){-1, ERROR_MOUNT_DESTINATION};
   while (!current.error && !last) {
-    struct dp_fd_result next;
+    unsigned long flags = O_PATH;
+    size_t name_length;
+    bool file;
+    int next;
 
     current.error = next_destination_component(&cursor, component, &last);
     if (current.error)
       break;
-    next = last && !directory ? open_mount_file(current.descriptor, component)
-                              : open_mount_directory(current.descriptor,
-                                                     component);
-    if (next.error) {
-      current.error = next.error;
+    name_length = strlen(component);
+    if (length + name_length + 2 > sizeof(prefix)) {
+      current.error = ERROR_MOUNT_DESTINATION;
       break;
     }
+    prefix[length++] = '/';
+    memcpy(prefix + length, component, name_length + 1);
+    length += name_length;
+    file = last && !directory;
+    if (!file)
+      flags |= O_DIRECTORY;
+    next = open_in_root(root, prefix, flags);
+    if (next == -1 && errno == ENOENT && create_destination(current.descriptor,
+                                                            component, file))
+      next = open_in_root(root, prefix, flags);
+    if (next == -1) {
+      current.error = ERROR_MOUNT_DESTINATION;
+      break;
+    }
+    if (file) {
+      struct stat metadata;
+
+      if (fstat(next, &metadata) == -1 || !S_ISREG(metadata.st_mode)) {
+        close(next);
+        current.error = ERROR_MOUNT_DESTINATION;
+        break;
+      }
+    }
     close(current.descriptor);
-    current.descriptor = next.descriptor;
+    current.descriptor = next;
   }
   if (current.error && current.descriptor >= 0) {
     close(current.descriptor);
@@ -266,14 +282,24 @@ static struct dp_fd_result open_mount_destination(int root, const char *path,
   return current;
 }
 
-/** Format a destination below the already-opened rootfs descriptor. */
-static enum error_code mount_target_path(int root, const char *destination,
-                                         char path[PATH_MAX]) {
-  int length = snprintf(path, PATH_MAX, "/proc/self/fd/%d%s", root,
-                        destination);
+/**
+ * Open the topmost mount at an existing destination, so later steps act on
+ * what was just mounted instead of the directory underneath it.
+ */
+static struct dp_fd_result open_existing_destination(int root,
+                                                     const char *destination) {
+  int descriptor = open_in_root(root, destination, O_PATH);
+
+  return descriptor < 0 ? (struct dp_fd_result){-1, ERROR_MOUNT_DESTINATION}
+                        : (struct dp_fd_result){descriptor, ERROR_NONE};
+}
+
+/** Format the procfs path that names an opened destination descriptor. */
+static enum error_code descriptor_path(int descriptor, char path[PATH_MAX]) {
+  int length = snprintf(path, PATH_MAX, "/proc/self/fd/%d", descriptor);
 
   return length < 0 || length >= PATH_MAX ? ERROR_MOUNT_DESTINATION
-                                           : ERROR_NONE;
+                                          : ERROR_NONE;
 }
 
 /** Determine whether a bind source requires a directory destination. */
@@ -382,23 +408,46 @@ static enum error_code remount_bind(const char *target,
 /** Apply one prepared mount and identify its exact failed stage. */
 static struct dp_mount_result apply_mount(
     const struct mount_settings *settings, struct parsed_mount_options parsed,
-    const char *target) {
+    int root, int destination) {
   const void *data = parsed.data_length == 0 ? NULL : parsed.data;
-  enum error_code error;
+  struct dp_fd_result mounted;
+  char target[PATH_MAX];
+  enum error_code error = descriptor_path(destination, target);
 
+  if (error)
+    return mount_failure(error, "format mount destination",
+                         settings->destination, 0);
   if (perform_mount(settings, target, parsed.flags, data) == -1)
     return mount_failure(ERROR_MOUNT_APPLY, "mount", settings->destination,
                          errno);
+  if (!parsed.bind && parsed.propagation == 0)
+    return mount_success();
+  /* Later steps must act on the new mount, not on the directory beneath it. */
+  mounted = open_existing_destination(root, settings->destination);
+  if (!mounted.error)
+    error = descriptor_path(mounted.descriptor, target);
+  if (mounted.error || error)
+    return mount_failure(ERROR_MOUNT_DESTINATION, "reopen mount destination",
+                         settings->destination, errno);
   if (parsed.bind) {
     error = remount_bind(target, parsed);
-    if (error)
+    if (error) {
+      int saved_errno = errno;
+
+      close(mounted.descriptor);
       return mount_failure(error, "remount bind", settings->destination,
-                           errno);
+                           saved_errno);
+    }
   }
   if (parsed.propagation != 0 &&
-      mount(NULL, target, NULL, parsed.propagation, NULL) == -1)
+      mount(NULL, target, NULL, parsed.propagation, NULL) == -1) {
+    int saved_errno = errno;
+
+    close(mounted.descriptor);
     return mount_failure(ERROR_MOUNT_APPLY, "set propagation",
-                         settings->destination, errno);
+                         settings->destination, saved_errno);
+  }
+  close(mounted.descriptor);
   return mount_success();
 }
 
@@ -407,10 +456,15 @@ static void rollback_mounts(int root, const struct mount_settings *mounts,
                             size_t count) {
   while (count > 0) {
     char target[PATH_MAX];
+    struct dp_fd_result mounted;
 
     count--;
-    if (!mount_target_path(root, mounts[count].destination, target))
+    mounted = open_existing_destination(root, mounts[count].destination);
+    if (mounted.error)
+      continue;
+    if (!descriptor_path(mounted.descriptor, target))
       umount2(target, MNT_DETACH);
+    close(mounted.descriptor);
   }
 }
 
@@ -432,7 +486,6 @@ struct dp_mount_result dp_apply_mounts(int root,
     struct dp_fd_result target;
     enum error_code error = parsed.error;
     bool directory = true;
-    char path[PATH_MAX];
 
     if (!error && parsed.bind)
       error = bind_source_is_directory(mounts[index].source, &directory);
@@ -451,19 +504,11 @@ struct dp_mount_result dp_apply_mounts(int root,
                              mounts[index].destination, errno);
       break;
     }
-    if (close(target.descriptor) == -1) {
+    result = apply_mount(&mounts[index], parsed, root, target.descriptor);
+    if (close(target.descriptor) == -1 && !result.error)
       result = mount_failure(ERROR_MOUNT_DESTINATION,
                              "close mount destination",
                              mounts[index].destination, errno);
-      break;
-    }
-    error = mount_target_path(root, mounts[index].destination, path);
-    if (error) {
-      result = mount_failure(error, "format mount destination",
-                             mounts[index].destination, 0);
-      break;
-    }
-    result = apply_mount(&mounts[index], parsed, path);
     if (result.error)
       break;
     completed++;
