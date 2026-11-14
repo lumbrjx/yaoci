@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/vfs.h>
 #include <unistd.h>
 
@@ -314,6 +315,48 @@ static int perform_mount(const struct mount_settings *settings,
   return result;
 }
 
+#define BIND_ATIME_FLAGS (MS_NOATIME | MS_RELATIME | MS_STRICTATIME)
+
+unsigned long dp_merge_bind_flags(unsigned long requested,
+                                  unsigned long source) {
+  unsigned long merged = requested;
+
+  /* A bind remount replaces every flag, so source restrictions must be kept. */
+  merged |= source & (MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC |
+                      MS_SYNCHRONOUS | MS_NODIRATIME);
+  /* The access-time modes are exclusive; the request wins if it names one. */
+  if ((requested & BIND_ATIME_FLAGS) == 0)
+    merged |= source & (MS_NOATIME | MS_RELATIME);
+  return merged;
+}
+
+/** Read the mount flags currently applied to a mounted target. */
+static enum error_code read_mount_flags(const char *target,
+                                        unsigned long *flags) {
+  struct statvfs status;
+
+  if (statvfs(target, &status) == -1)
+    return ERROR_MOUNT_APPLY;
+  *flags = 0;
+  if (status.f_flag & ST_RDONLY)
+    *flags |= MS_RDONLY;
+  if (status.f_flag & ST_NOSUID)
+    *flags |= MS_NOSUID;
+  if (status.f_flag & ST_NODEV)
+    *flags |= MS_NODEV;
+  if (status.f_flag & ST_NOEXEC)
+    *flags |= MS_NOEXEC;
+  if (status.f_flag & ST_SYNCHRONOUS)
+    *flags |= MS_SYNCHRONOUS;
+  if (status.f_flag & ST_NOATIME)
+    *flags |= MS_NOATIME;
+  if (status.f_flag & ST_NODIRATIME)
+    *flags |= MS_NODIRATIME;
+  if (status.f_flag & ST_RELATIME)
+    *flags |= MS_RELATIME;
+  return ERROR_NONE;
+}
+
 /** Apply bind restrictions that Linux ignores on the initial bind call. */
 static enum error_code remount_bind(const char *target,
                                     struct parsed_mount_options parsed) {
@@ -321,9 +364,15 @@ static enum error_code remount_bind(const char *target,
       parsed.flags & (MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC |
                       MS_NOATIME | MS_NODIRATIME | MS_RELATIME |
                       MS_STRICTATIME | MS_SYNCHRONOUS | MS_DIRSYNC);
+  unsigned long current = 0;
+  enum error_code error;
 
   if (restrictions == 0)
     return ERROR_NONE;
+  error = read_mount_flags(target, &current);
+  if (error)
+    return error;
+  restrictions = dp_merge_bind_flags(restrictions, current);
   return mount(NULL, target, NULL, MS_BIND | MS_REMOUNT | restrictions, NULL) ==
                  0
              ? ERROR_NONE

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -251,6 +252,25 @@ static void test_config_is_loaded(void)
     assert(!settings.terminal);
 
     free_config(config);
+}
+
+/** Verify a bind remount keeps the restrictions already on the source. */
+static void test_bind_flag_merge(void)
+{
+    unsigned long locked = MS_NOSUID | MS_NODEV | MS_NOEXEC;
+
+    /* Requesting only read-only must not clear the source's restrictions. */
+    assert(dp_merge_bind_flags(MS_RDONLY, locked | MS_RELATIME) ==
+           (MS_RDONLY | locked | MS_RELATIME));
+    /* An explicit access-time mode replaces the source's mode. */
+    assert(dp_merge_bind_flags(MS_NOATIME, MS_RELATIME) == MS_NOATIME);
+    assert(dp_merge_bind_flags(MS_STRICTATIME, MS_NOATIME) ==
+           MS_STRICTATIME);
+    /* A source without restrictions adds nothing. */
+    assert(dp_merge_bind_flags(MS_RDONLY, 0) == MS_RDONLY);
+    /* A read-only source stays read-only even when not requested. */
+    assert(dp_merge_bind_flags(MS_NOSUID, MS_RDONLY) ==
+           (MS_NOSUID | MS_RDONLY));
 }
 
 /** Verify sysctl keys are restricted to namespaced settings and namespaces. */
@@ -1568,6 +1588,7 @@ void test_basic_suite(void)
     test_unsupported_options();
     test_invalid_config_is_rejected();
     test_config_is_loaded();
+    test_bind_flag_merge();
     test_sysctl_validation();
     test_unsupported_config_settings();
     test_hostname_config();

@@ -474,6 +474,15 @@ struct dp_mount_result dp_apply_path_rules(int root, char *const *masked,
                                            size_t readonly_count);
 
 /**
+ * Combine requested bind-remount flags with the flags already on the mount.
+ * A bind remount replaces all flags, so restrictions such as nosuid, nodev,
+ * noexec, read-only, and the access-time mode are kept unless the request
+ * names its own access-time mode.
+ */
+unsigned long dp_merge_bind_flags(unsigned long requested,
+                                  unsigned long source);
+
+/**
  * Make the rootfs its own private mount so that it can be pivoted into and
  * remounted read-only without affecting the host. Returns a descriptor for the
  * new mount.

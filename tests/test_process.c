@@ -12,6 +12,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/vfs.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -838,6 +839,58 @@ static void test_process_applies_filesystem_mounts(void)
     assert(rmdir(temporary_root) == 0);
 }
 
+/** Verify a read-only bind keeps nosuid, nodev, and noexec from its source. */
+static void test_bind_keeps_source_restrictions(void)
+{
+    char temporary_root[] = "/tmp/yaoci-bind-flags.XXXXXX";
+    char rootfs[PATH_MAX];
+    char source[PATH_MAX];
+    char mount_path[PATH_MAX];
+    char *bind_options[] = {"rbind", "ro"};
+    char *arguments[] = {"/not-started", NULL};
+    struct process_settings settings = {
+        .arguments = arguments,
+        .directory = "/",
+        .mounts = {{.source = source,
+                    .destination = "/data",
+                    .filesystem = "bind",
+                    .options = bind_options,
+                    .option_count = 2}},
+        .mount_count = 1,
+        .namespaces = DP_NAMESPACE_MOUNT};
+    struct process_request request;
+    struct process_result created;
+    struct statvfs from_source;
+    struct statvfs inside;
+    unsigned long kept = ST_NOSUID | ST_NODEV | ST_NOEXEC;
+
+    if (geteuid() != 0)
+        return;
+    assert(mkdtemp(temporary_root) != NULL);
+    assert(snprintf(rootfs, sizeof(rootfs), "%s/rootfs", temporary_root) > 0);
+    assert(snprintf(source, sizeof(source), "%s/data", temporary_root) > 0);
+    assert(mkdir(rootfs, 0700) == 0);
+    assert(mkdir(source, 0700) == 0);
+    assert(statvfs(source, &from_source) == 0);
+    request = (struct process_request){.settings = settings,
+                                       .rootfs = rootfs};
+
+    created = create_process(request);
+    assert(created.error == ERROR_NONE);
+    assert(snprintf(mount_path, sizeof(mount_path), "/proc/%lld/root/data",
+                    (long long)created.process.id) > 0);
+    assert(statvfs(mount_path, &inside) == 0);
+    assert(inside.f_flag & ST_RDONLY);
+    assert((inside.f_flag & kept) == (from_source.f_flag & kept));
+    assert(terminate_process(created.process) == ERROR_NONE);
+
+    assert(snprintf(mount_path, sizeof(mount_path), "%s/data", rootfs) > 0);
+    assert(rmdir(mount_path) == 0);
+    assert(rmdir(source) == 0);
+    assert(rmdir(rootfs) == 0);
+    assert(rmdir(temporary_root) == 0);
+}
+
 /** Create one regular fixture file with known contents. */
 static void create_rule_file(const char *path) {
     int descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
@@ -1321,6 +1374,7 @@ void test_process_suite(void)
     test_process_reports_execution_failure();
     test_pid_namespace_process_reaches_created_state();
     test_process_applies_filesystem_mounts();
+    test_bind_keeps_source_restrictions();
     test_process_applies_path_rules();
     test_process_applies_readonly_root();
     test_process_applies_sysctls();
