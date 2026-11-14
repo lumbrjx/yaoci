@@ -49,6 +49,7 @@ int parse_create_options(int argc, char *argv[], struct create_options *options,
   options->pidfd_socket = NULL;
   options->pid_file = NULL;
   options->preserve_fds = 0;
+  options->no_pivot = false;
   opterr = 0;
   optind = 1;
   while ((option = getopt_long(argc, argv, "b:c:p:", long_options, NULL)) !=
@@ -81,8 +82,7 @@ int parse_create_options(int argc, char *argv[], struct create_options *options,
         return -1;
       }
     } else if (option == CREATE_OPTION_NO_PIVOT) {
-      *error = "--no-pivot is not supported yet";
-      return -1;
+      options->no_pivot = true;
     } else if (option == CREATE_OPTION_NO_NEW_KEYRING) {
       *error = "--no-new-keyring is not supported yet";
       return -1;

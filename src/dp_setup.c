@@ -10,6 +10,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/syscall.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -91,12 +93,45 @@ static enum error_code prepare_execution_fds(unsigned preserve_fds) {
   return ERROR_NONE;
 }
 
-enum error_code dp_enter_root(int root, const char *directory) {
+/**
+ * Replace the root with pivot_root(".", "."), then lazily unmount the old root
+ * that is stacked beneath it so nothing of the host tree stays reachable.
+ */
+static enum error_code pivot_into_root(int root) {
+  int old_root = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  enum error_code error = ERROR_NONE;
+
+  if (old_root == -1)
+    return ERROR_ROOTFS_ENTER;
+  if (fchdir(root) == -1 || syscall(SYS_pivot_root, ".", ".") == -1 ||
+      fchdir(old_root) == -1 ||
+      mount(NULL, ".", NULL, MS_SLAVE | MS_REC, NULL) == -1 ||
+      umount2(".", MNT_DETACH) == -1 || chdir("/") == -1)
+    error = ERROR_ROOTFS_ENTER;
+  if (close(old_root) == -1 && !error)
+    error = ERROR_ROOTFS_ENTER;
+  return error;
+}
+
+/** Move the root mount over / and chroot into it (the --no-pivot method). */
+static enum error_code move_into_root(int root) {
+  if (fchdir(root) == -1 || mount(".", "/", NULL, MS_MOVE, NULL) == -1 ||
+      chroot(".") == -1 || chdir("/") == -1)
+    return ERROR_ROOTFS_ENTER;
+  return ERROR_NONE;
+}
+
+enum error_code dp_enter_root(int root, const char *directory,
+                              enum dp_root_entry entry) {
   enum error_code error = ERROR_NONE;
 
   if (root < 0 || directory == NULL)
     return ERROR_INVALID_ARGUMENT;
-  if (fchdir(root) == -1 || chroot(".") == -1 || chdir("/") == -1)
+  if (entry == DP_ROOT_PIVOT)
+    error = pivot_into_root(root);
+  else if (entry == DP_ROOT_MOVE)
+    error = move_into_root(root);
+  else if (fchdir(root) == -1 || chroot(".") == -1 || chdir("/") == -1)
     error = ERROR_ROOTFS_ENTER;
   if (close(root) == -1 && !error)
     error = ERROR_ROOTFS_ENTER;

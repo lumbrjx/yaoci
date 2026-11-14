@@ -267,6 +267,7 @@ struct process_request {
   struct cgroup_settings cgroup;
   const char *rootfs;
   unsigned preserve_fds;
+  bool no_pivot;
 };
 
 /** Process creation outcome returned as one value. */

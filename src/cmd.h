@@ -29,6 +29,7 @@ struct create_options {
   const char *pidfd_socket;
   const char *pid_file;
   unsigned preserve_fds;
+  bool no_pivot;
 };
 
 struct start_options {

@@ -382,8 +382,19 @@ struct dp_child_report dp_wait_child_ready(int descriptor,
 /** Read the kernel identity and zombie state for one process. */
 struct dp_process_info dp_inspect_process(pid_t process);
 
+/** How a process replaces its view of the filesystem root. */
+enum dp_root_entry {
+  /** chroot only; used without a mount namespace, leaves the old tree. */
+  DP_ROOT_CHROOT,
+  /** pivot_root and detach the old root; root must be its own mount. */
+  DP_ROOT_PIVOT,
+  /** Move the root mount over / then chroot (--no-pivot). */
+  DP_ROOT_MOVE,
+};
+
 /** Enter a root directory and select the process working directory. */
-enum error_code dp_enter_root(int root, const char *directory);
+enum error_code dp_enter_root(int root, const char *directory,
+                              enum dp_root_entry entry);
 
 /** Replace supplementary groups, GID, and UID in privilege-safe order. */
 enum error_code dp_set_user(uid_t uid, gid_t gid, const gid_t *groups,
@@ -463,8 +474,9 @@ struct dp_mount_result dp_apply_path_rules(int root, char *const *masked,
                                            size_t readonly_count);
 
 /**
- * Make the rootfs its own private mount so that it can later be remounted
- * read-only without affecting the host. Returns a descriptor for the new mount.
+ * Make the rootfs its own private mount so that it can be pivoted into and
+ * remounted read-only without affecting the host. Returns a descriptor for the
+ * new mount.
  */
 struct dp_fd_result dp_isolate_root(int root, const char *path);
 

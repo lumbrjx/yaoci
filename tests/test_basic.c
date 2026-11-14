@@ -206,8 +206,8 @@ static void test_unsupported_options(void)
     assert(strcmp(error, "--rootless is not supported yet") == 0);
     assert(parse_command_line(4, debug, &request, &error) == -1);
     assert(strcmp(error, "--debug is not supported yet") == 0);
-    assert(parse_command_line(4, no_pivot, &request, &error) == -1);
-    assert(strcmp(error, "--no-pivot is not supported yet") == 0);
+    assert(parse_command_line(4, no_pivot, &request, &error) == 0);
+    assert(request.options.create.no_pivot);
     assert(parse_command_line(4, no_keyring, &request, &error) == -1);
     assert(strcmp(error, "--no-new-keyring is not supported yet") == 0);
     assert(parse_command_line(4, unknown_start, &request, &error) == -1);

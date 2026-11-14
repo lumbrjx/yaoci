@@ -4,6 +4,7 @@
 #include <limits.h>
 #include <linux/magic.h>
 #include <poll.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -858,8 +859,8 @@ static void test_process_applies_path_rules(void)
     char absent[PATH_MAX];
     char unsafe_link[PATH_MAX];
     char child_path[PATH_MAX + 64];
-    char *masked[] = {secret, hidden, absent};
-    char *readonly[] = {readonly_file, readonly_dir};
+    char *masked[3];
+    char *readonly[2];
     char *arguments[] = {"/not-started", NULL};
     struct process_settings settings = {
         .arguments = arguments,
@@ -889,21 +890,28 @@ static void test_process_applies_path_rules(void)
     assert(snprintf(readonly_dir, sizeof(readonly_dir), "%s/protected", root) > 0);
     assert(snprintf(absent, sizeof(absent), "%s/absent", root) > 0);
     assert(snprintf(unsafe_link, sizeof(unsafe_link), "%s/link", root) > 0);
+    /* Rules and in-container lookups use paths relative to the rootfs. */
+    masked[0] = secret + strlen(root);
+    masked[1] = hidden + strlen(root);
+    masked[2] = absent + strlen(root);
+    readonly[0] = readonly_file + strlen(root);
+    readonly[1] = readonly_dir + strlen(root);
+    request.rootfs = root;
     assert(mkdir(hidden, 0700) == 0);
     assert(mkdir(readonly_dir, 0700) == 0);
     create_rule_file(secret);
     create_rule_file(hidden_file);
     create_rule_file(readonly_file);
     assert(symlink("/etc/passwd", unsafe_link) == 0);
-    masked[0] = unsafe_link;
+    masked[0] = unsafe_link + strlen(root);
     request.settings = settings;
     assert(create_process(request).error == ERROR_MOUNT_CONFIG);
-    masked[0] = secret;
+    masked[0] = secret + strlen(root);
 
     created = create_process(request);
     assert(created.error == ERROR_NONE);
     assert(snprintf(child_path, sizeof(child_path), "/proc/%lld/root%s",
-                    (long long)created.process.id, secret) > 0);
+                    (long long)created.process.id, secret + strlen(root)) > 0);
     descriptor = open(child_path, O_RDONLY);
     if (descriptor >= 0) {
         assert(read(descriptor, content, sizeof(content)) == 0);
@@ -912,13 +920,13 @@ static void test_process_applies_path_rules(void)
         assert(errno == EACCES || errno == EPERM);
     }
     assert(snprintf(child_path, sizeof(child_path), "/proc/%lld/root%s/file",
-                    (long long)created.process.id, hidden) > 0);
+                    (long long)created.process.id, hidden + strlen(root)) > 0);
     assert(access(child_path, F_OK) == -1 && errno == ENOENT);
     assert(snprintf(child_path, sizeof(child_path), "/proc/%lld/root%s",
-                    (long long)created.process.id, readonly_file) > 0);
+                    (long long)created.process.id, readonly_file + strlen(root)) > 0);
     assert(open(child_path, O_WRONLY) == -1 && errno == EROFS);
     assert(snprintf(child_path, sizeof(child_path), "/proc/%lld/root%s/new",
-                    (long long)created.process.id, readonly_dir) > 0);
+                    (long long)created.process.id, readonly_dir + strlen(root)) > 0);
     assert(open(child_path, O_WRONLY | O_CREAT, 0600) == -1 && errno == EROFS);
     assert(terminate_process(created.process) == ERROR_NONE);
 
@@ -936,6 +944,75 @@ static void test_process_applies_path_rules(void)
     assert(rmdir(hidden) == 0);
     assert(unlink(readonly_file) == 0);
     assert(rmdir(readonly_dir) == 0);
+    assert(rmdir(root) == 0);
+}
+
+/** Join a process's mount namespace and report whether a path is visible. */
+static int path_visible_in_namespace(pid_t process, const char *path)
+{
+    char namespace_path[64];
+    pid_t helper = fork();
+    int status;
+
+    assert(helper >= 0);
+    if (helper == 0) {
+        int descriptor;
+
+        assert(snprintf(namespace_path, sizeof(namespace_path),
+                        "/proc/%lld/ns/mnt", (long long)process) > 0);
+        descriptor = open(namespace_path, O_RDONLY | O_CLOEXEC);
+        if (descriptor < 0 || setns(descriptor, CLONE_NEWNS) == -1)
+            _exit(3);
+        _exit(access(path, F_OK) == 0 ? 0 : (errno == ENOENT ? 1 : 4));
+    }
+    assert(waitpid(helper, &status, 0) == helper);
+    assert(WIFEXITED(status));
+    return WEXITSTATUS(status);
+}
+
+/** Verify pivot_root hides the host tree and --no-pivot still enters. */
+static void test_process_enters_root_by_pivot(void)
+{
+    char root[] = "/tmp/yaoci-pivot.XXXXXX";
+    char marker[PATH_MAX];
+    char child_path[PATH_MAX + 64];
+    char *arguments[] = {"/not-started", NULL};
+    struct process_settings settings = {
+        .arguments = arguments,
+        .directory = "/",
+        .namespaces = DP_NAMESPACE_MOUNT};
+    struct process_request request = {.settings = settings, .rootfs = root};
+    struct process_result created;
+    int descriptor;
+
+    if (geteuid() != 0)
+        return;
+    assert(mkdtemp(root) != NULL);
+    assert(snprintf(marker, sizeof(marker), "%s/marker", root) > 0);
+    descriptor = open(marker, O_WRONLY | O_CREAT, 0600);
+    assert(descriptor >= 0);
+    assert(close(descriptor) == 0);
+
+    /* Default: the old host tree, including this directory, is unreachable. */
+    created = create_process(request);
+    assert(created.error == ERROR_NONE);
+    assert(snprintf(child_path, sizeof(child_path), "/proc/%lld/root/marker",
+                    (long long)created.process.id) > 0);
+    assert(access(child_path, F_OK) == 0);
+    assert(path_visible_in_namespace(created.process.id, root) == 1);
+    assert(path_visible_in_namespace(created.process.id, "/marker") == 0);
+    assert(terminate_process(created.process) == ERROR_NONE);
+
+    /* --no-pivot still places the process in the new root. */
+    request.no_pivot = true;
+    created = create_process(request);
+    assert(created.error == ERROR_NONE);
+    assert(snprintf(child_path, sizeof(child_path), "/proc/%lld/root/marker",
+                    (long long)created.process.id) > 0);
+    assert(access(child_path, F_OK) == 0);
+    assert(terminate_process(created.process) == ERROR_NONE);
+
+    assert(unlink(marker) == 0);
     assert(rmdir(root) == 0);
 }
 
@@ -1248,6 +1325,7 @@ void test_process_suite(void)
     test_process_applies_readonly_root();
     test_process_applies_sysctls();
     test_wait_for_process_exit();
+    test_process_enters_root_by_pivot();
     test_process_reports_mount_failure_context();
     test_configured_device_nodes();
     test_standard_device_links();
