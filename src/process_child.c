@@ -143,8 +143,6 @@ void run_process_child(struct process_request request,
   } else if (settings.device_count != 0) {
     dp_abort_child(files.errors[1], child_error(ERROR_DEVICE_CONFIG));
   }
-  if (error)
-    dp_abort_child(files.errors[1], child_error(error));
   if (settings.terminal)
     error = dp_attach_terminal(files.terminal_slave);
   if (!error)

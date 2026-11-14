@@ -13,7 +13,8 @@ int cmd_delete(const struct global_options *global,
 
   if (error)
     return fail_command("delete", error);
-  if (session.state.status != CONTAINER_STOPPED && !options->force)
+  /* A created, never-started container may be deleted without --force. */
+  if (session.state.status == CONTAINER_RUNNING && !options->force)
     error = ERROR_CONTAINER_RUNNING;
   if (!error && session.state.cgroup.owned) {
     error = signal_cgroup(session.state.cgroup, SIGKILL);

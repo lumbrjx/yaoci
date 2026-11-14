@@ -92,6 +92,10 @@ static void test_commands_complete_the_container_lifecycle(void)
         assert(close(descriptor) == 0);
         close_state(&session);
     }
+    /* A created container that never started deletes without --force. */
+    assert(cmd_delete(&global, &delete) == 0);
+    assert(unlink(pid_path) == 0);
+    assert(cmd_create(&global, &create) == 0);
     assert(cmd_start(&global, &start) == 0);
     assert(cmd_delete(&global, &delete) == 125);
     assert(cmd_kill(&global, &kill) == 0);
