@@ -34,7 +34,8 @@ struct child_handoff spawn_process(struct process_request request,
         run_cloned_child, &child, stack + stack_size,
         dp_namespace_clone_flags(request.settings.namespaces) | SIGCHLD);
   else
-    created = dp_fork();
+    created = dp_fork_joined(request.settings.joins,
+                             request.settings.join_count);
   handoff.child = created.pid;
   if (created.error) {
     close_creation_files(files);

@@ -89,7 +89,9 @@ void run_process_child(struct process_request request,
   enum error_code error;
 
   dp_close(files.terminal_master);
-  error = dp_enter_namespaces(settings.namespaces);
+  error = dp_join_namespaces(settings.joins, settings.join_count);
+  if (!error)
+    error = dp_enter_namespaces(settings.namespaces);
   if (!error)
     error = dp_set_hostname(settings.hostname);
   if (!error && settings.oom_score_adj_configured)

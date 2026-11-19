@@ -11,6 +11,7 @@
 #define PROCESS_MOUNT_MAX 64
 #define PROCESS_DEVICE_MAX 64
 #define PROCESS_LIMIT_MAX 16
+#define PROCESS_NAMESPACE_JOIN_MAX 8
 #define PROCESS_SECCOMP_RULE_MAX 128
 #define PROCESS_SECCOMP_ARGUMENT_MAX 6
 #define PROCESS_CGROUP_PATH_MAX 4095
@@ -219,6 +220,12 @@ struct cgroup_identity {
   bool owned;
 };
 
+/** One existing namespace to join instead of creating a new one. */
+struct namespace_join {
+  unsigned kind;
+  const char *path;
+};
+
 /** Borrowed settings used to prepare and execute a process. */
 struct process_settings {
   char **arguments;
@@ -246,7 +253,10 @@ struct process_settings {
   bool terminal;
   bool no_new_privileges;
   bool root_readonly;
+  /** Namespaces to create; joined kinds are listed in joins instead. */
   unsigned namespaces;
+  struct namespace_join joins[PROCESS_NAMESPACE_JOIN_MAX];
+  size_t join_count;
 };
 
 /** Process ID paired with the kernel marker that identifies its lifetime. */

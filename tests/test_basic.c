@@ -302,6 +302,77 @@ static void test_sysctl_validation(void)
     assert(dp_validate_sysctls(NULL, NULL, 1, all) == ERROR_SYSCTL_CONFIG);
 }
 
+/** Verify namespace joins accept only real namespace files of the right type. */
+static void test_namespace_join_validation(void)
+{
+    struct namespace_join net = {DP_NAMESPACE_NETWORK, "/proc/self/ns/net"};
+    struct namespace_join as_uts = {DP_NAMESPACE_UTS, "/proc/self/ns/net"};
+    struct namespace_join regular = {DP_NAMESPACE_NETWORK, "/etc/passwd"};
+    struct namespace_join missing = {DP_NAMESPACE_NETWORK,
+                                     "/proc/self/ns/absent"};
+    struct namespace_join relative = {DP_NAMESPACE_NETWORK, "ns/net"};
+    struct namespace_join mount = {DP_NAMESPACE_MOUNT, "/proc/self/ns/mnt"};
+    struct namespace_join duplicate[] = {net, net};
+    struct namespace_join both[] = {
+        net, {DP_NAMESPACE_IPC, "/proc/self/ns/ipc"}};
+
+    assert(dp_validate_namespace_joins(NULL, 0, 0) == ERROR_NONE);
+    assert(dp_validate_namespace_joins(&net, 1, 0) == ERROR_NONE);
+    assert(dp_validate_namespace_joins(both, 2, 0) == ERROR_NONE);
+    /* A namespace file of a different kind than declared is refused. */
+    assert(dp_validate_namespace_joins(&as_uts, 1, 0) ==
+           ERROR_NAMESPACE_CONFIG);
+    assert(dp_validate_namespace_joins(&regular, 1, 0) ==
+           ERROR_NAMESPACE_CONFIG);
+    assert(dp_validate_namespace_joins(&missing, 1, 0) ==
+           ERROR_NAMESPACE_CONFIG);
+    assert(dp_validate_namespace_joins(&relative, 1, 0) ==
+           ERROR_NAMESPACE_CONFIG);
+    /* Mount namespaces cannot be joined yet. */
+    assert(dp_validate_namespace_joins(&mount, 1, 0) ==
+           ERROR_NAMESPACE_CONFIG);
+    assert(dp_validate_namespace_joins(duplicate, 2, 0) ==
+           ERROR_NAMESPACE_CONFIG);
+    /* A kind cannot be both created and joined. */
+    assert(dp_validate_namespace_joins(&net, 1, DP_NAMESPACE_NETWORK) ==
+           ERROR_NAMESPACE_CONFIG);
+    assert(dp_validate_namespace_joins(NULL, 1, 0) == ERROR_NAMESPACE_CONFIG);
+}
+
+/** Verify config maps namespace paths to joins and plain entries to creation. */
+static void test_namespace_join_config(void)
+{
+    oci_config *config = NULL;
+    runtime_spec_schema_defs_linux_namespace_reference mnt = {.type = "mount"};
+    runtime_spec_schema_defs_linux_namespace_reference net = {
+        .type = "network", .path = "/proc/self/ns/net"};
+    runtime_spec_schema_defs_linux_namespace_reference again = {
+        .type = "network"};
+    runtime_spec_schema_defs_linux_namespace_reference *entries[] = {&mnt,
+                                                                      &net};
+    runtime_spec_schema_defs_linux_namespace_reference *twice[] = {&net,
+                                                                    &again};
+    runtime_spec_schema_config_linux linux_config = {
+        .namespaces = entries, .namespaces_len = 2};
+    runtime_spec_schema_config_linux *original_linux;
+    struct process_settings settings;
+
+    assert(load_config("tests/fixtures", &config) == ERROR_NONE);
+    original_linux = config->linux;
+    config->linux = &linux_config;
+    assert(validate_config(config) == ERROR_NONE);
+    settings = config_process(config);
+    assert(settings.namespaces == DP_NAMESPACE_MOUNT);
+    assert(settings.join_count == 1);
+    assert(settings.joins[0].kind == DP_NAMESPACE_NETWORK);
+    assert(strcmp(settings.joins[0].path, "/proc/self/ns/net") == 0);
+    /* The same kind listed twice is ambiguous and refused. */
+    linux_config.namespaces = twice;
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    config->linux = original_linux;
+    free_config(config);
+}
+
 /** Reject recognized OCI settings until their behavior is implemented. */
 static void test_unsupported_config_settings(void)
 {
@@ -310,7 +381,7 @@ static void test_unsupported_config_settings(void)
     runtime_spec_schema_config_schema_hooks lifecycle = {
         .prestart = hooks, .prestart_len = 1};
     runtime_spec_schema_defs_linux_namespace_reference namespace = {
-        .type = "network", .path = "/proc/1/ns/net"};
+        .type = "mount", .path = "/proc/1/ns/mnt"};
     runtime_spec_schema_defs_linux_namespace_reference *namespaces[] = {
         &namespace};
     runtime_spec_schema_defs_id_mapping mapping = {0};
@@ -1589,6 +1660,8 @@ void test_basic_suite(void)
     test_invalid_config_is_rejected();
     test_config_is_loaded();
     test_bind_flag_merge();
+    test_namespace_join_validation();
+    test_namespace_join_config();
     test_sysctl_validation();
     test_unsupported_config_settings();
     test_hostname_config();

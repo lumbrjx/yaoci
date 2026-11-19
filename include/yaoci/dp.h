@@ -12,6 +12,7 @@
 #include "yaoci/errors.h"
 
 struct mount_settings;
+struct namespace_join;
 struct device_settings;
 struct process_limit;
 struct process_capabilities;
@@ -492,6 +493,25 @@ _Noreturn void dp_abort_child(int error_descriptor,
 
 /** Enter non-PID namespaces requested by a process. */
 enum error_code dp_enter_namespaces(unsigned namespaces);
+
+/**
+ * Validate namespaces to join: only network, IPC, UTS, cgroup, and PID are
+ * supported, each at most once and never also created, and every path must
+ * open as a namespace file of exactly the declared type.
+ */
+enum error_code dp_validate_namespace_joins(const struct namespace_join *joins,
+                                            size_t count, unsigned created);
+
+/** Join the network, IPC, UTS, and cgroup namespaces; PID is joined by fork. */
+enum error_code dp_join_namespaces(const struct namespace_join *joins,
+                                   size_t count);
+
+/**
+ * Fork a child that is born inside the PID namespace named in joins, if any.
+ * The caller's own PID namespace for children is restored before returning.
+ */
+struct dp_pid_result dp_fork_joined(const struct namespace_join *joins,
+                                    size_t count);
 
 /** Set the hostname in the already-entered private UTS namespace. */
 enum error_code dp_set_hostname(const char *hostname);

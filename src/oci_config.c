@@ -69,34 +69,54 @@ static bool unsupported_resources(
           (resources->rdma != NULL && resources->rdma->len != 0));
 }
 
-/** Return whether one known namespace kind can currently be created. */
-static bool supported_namespace_type(const char *type) {
-  static const char *const supported[] = {"mount", "uts", "ipc", "network",
-                                          "cgroup", "time", "pid", "user"};
+/** Map an OCI namespace type to its policy bit, or zero when unknown. */
+static unsigned namespace_kind(const char *type) {
+  static const struct {
+    const char *name;
+    unsigned kind;
+  } kinds[] = {{"mount", DP_NAMESPACE_MOUNT}, {"uts", DP_NAMESPACE_UTS},
+               {"ipc", DP_NAMESPACE_IPC},     {"network", DP_NAMESPACE_NETWORK},
+               {"cgroup", DP_NAMESPACE_CGROUP}, {"time", DP_NAMESPACE_TIME},
+               {"pid", DP_NAMESPACE_PID},     {"user", DP_NAMESPACE_USER}};
   size_t index;
 
   if (type == NULL)
-    return false;
-  for (index = 0; index < sizeof(supported) / sizeof(supported[0]); index++) {
-    if (strcmp(type, supported[index]) == 0)
-      return true;
+    return 0;
+  for (index = 0; index < sizeof(kinds) / sizeof(kinds[0]); index++) {
+    if (strcmp(type, kinds[index].name) == 0)
+      return kinds[index].kind;
   }
-  return false;
+  return 0;
 }
 
-/** Reject namespace joining until paths can be opened and entered safely. */
+/** Return whether an existing namespace of this kind can be joined. */
+static bool joinable_namespace(unsigned kind) {
+  return kind == DP_NAMESPACE_NETWORK || kind == DP_NAMESPACE_IPC ||
+         kind == DP_NAMESPACE_UTS || kind == DP_NAMESPACE_CGROUP ||
+         kind == DP_NAMESPACE_PID;
+}
+
+/**
+ * Reject unknown kinds, duplicates, and paths for namespaces that cannot be
+ * joined yet (mount, user, time). Opening the paths is left to CREATE.
+ */
 static bool unsupported_namespaces(const runtime_spec_schema_config_linux *linux) {
+  unsigned seen = 0;
   size_t index;
 
   if (linux->namespaces_len != 0 && linux->namespaces == NULL)
     return true;
+  if (linux->namespaces_len > PROCESS_NAMESPACE_JOIN_MAX)
+    return true;
   for (index = 0; index < linux->namespaces_len; index++) {
     runtime_spec_schema_defs_linux_namespace_reference *entry =
         linux->namespaces[index];
+    unsigned kind = entry == NULL ? 0 : namespace_kind(entry->type);
 
-    if (entry == NULL || !supported_namespace_type(entry->type) ||
-        configured_text(entry->path))
+    if (kind == 0 || (seen & kind) ||
+        (configured_text(entry->path) && !joinable_namespace(kind)))
       return true;
+    seen |= kind;
   }
   return false;
 }
@@ -518,24 +538,16 @@ struct process_settings config_process(const oci_config *config) {
     size_t index;
 
     for (index = 0; index < config->linux->namespaces_len; index++) {
-      const char *type = config->linux->namespaces[index]->type;
+      const runtime_spec_schema_defs_linux_namespace_reference *entry =
+          config->linux->namespaces[index];
+      unsigned kind = namespace_kind(entry->type);
 
-      if (strcmp(type, "mount") == 0)
-        settings.namespaces |= DP_NAMESPACE_MOUNT;
-      else if (strcmp(type, "uts") == 0)
-        settings.namespaces |= DP_NAMESPACE_UTS;
-      else if (strcmp(type, "ipc") == 0)
-        settings.namespaces |= DP_NAMESPACE_IPC;
-      else if (strcmp(type, "network") == 0)
-        settings.namespaces |= DP_NAMESPACE_NETWORK;
-      else if (strcmp(type, "cgroup") == 0)
-        settings.namespaces |= DP_NAMESPACE_CGROUP;
-      else if (strcmp(type, "time") == 0)
-        settings.namespaces |= DP_NAMESPACE_TIME;
-      else if (strcmp(type, "pid") == 0)
-        settings.namespaces |= DP_NAMESPACE_PID;
-      else if (strcmp(type, "user") == 0)
-        settings.namespaces |= DP_NAMESPACE_USER;
+      if (configured_text(entry->path) &&
+          settings.join_count < PROCESS_NAMESPACE_JOIN_MAX)
+        settings.joins[settings.join_count++] =
+            (struct namespace_join){kind, entry->path};
+      else
+        settings.namespaces |= kind;
     }
     settings.masked_paths = config->linux->masked_paths;
     settings.masked_path_count = config->linux->masked_paths_len;

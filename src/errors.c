@@ -97,6 +97,10 @@ const char *error_message(enum error_code code) {
     return "hostname requires a private UTS namespace and valid length";
   case ERROR_HOSTNAME_SET:
     return "cannot set container hostname";
+  case ERROR_NAMESPACE_CONFIG:
+    return "invalid namespace path or type";
+  case ERROR_NAMESPACE_JOIN:
+    return "cannot join namespace";
   case ERROR_SYSCTL_CONFIG:
     return "unsupported sysctl or missing namespace for it";
   case ERROR_SYSCTL_APPLY:

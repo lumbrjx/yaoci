@@ -1196,6 +1196,164 @@ static void test_terminate_foreign_process(void)
     assert(close(channel[1]) == 0);
 }
 
+/** Read the namespace identity "kind:[inode]" of a process. */
+static void namespace_identity(char *out, size_t size, pid_t process,
+                               const char *name)
+{
+    char path[64];
+    ssize_t length;
+
+    assert(snprintf(path, sizeof(path), "/proc/%lld/ns/%s",
+                    (long long)process, name) > 0);
+    length = readlink(path, out, size - 1);
+    assert(length > 0);
+    out[length] = '\0';
+}
+
+/**
+ * Report whether this process can join a PID namespace and switch back. A
+ * user-namespace test environment lacks the privilege over the original
+ * namespace, so the PID part of the join test is skipped there.
+ */
+static bool can_restore_pid_namespace(const char *target_path)
+{
+    pid_t probe = fork();
+    int status;
+
+    assert(probe >= 0);
+    if (probe == 0) {
+        int saved = open("/proc/self/ns/pid_for_children", O_RDONLY);
+        int target = open(target_path, O_RDONLY);
+
+        if (saved < 0 || target < 0 || setns(target, CLONE_NEWPID) == -1)
+            _exit(1);
+        _exit(setns(saved, CLONE_NEWPID) == 0 ? 0 : 1);
+    }
+    assert(waitpid(probe, &status, 0) == probe);
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+/** Verify the container joins namespaces created outside of it. */
+static void test_process_joins_namespaces(void)
+{
+    char root[] = "/tmp/yaoci-join.XXXXXX";
+    char outer[5][64];
+    char inner[64];
+    char pid_before[64];
+    char pid_after[64];
+    char host_net[64];
+    char *arguments[] = {"/not-started", NULL};
+    char net_path[64];
+    char uts_path[64];
+    char ipc_path[64];
+    char cgroup_path[64];
+    char pid_path[64];
+    const char *names[5] = {"net", "uts", "ipc", "cgroup", "pid"};
+    int ready[2];
+    pid_t helper;
+    pid_t init = 0;
+    pid_t owner;
+    struct process_settings settings;
+    struct process_request request;
+    struct process_result created;
+    size_t index;
+    size_t checked = 4;
+    int status;
+
+    if (geteuid() != 0)
+        return;
+    assert(pipe(ready) == 0);
+    helper = fork();
+    assert(helper >= 0);
+    if (helper == 0) {
+        pid_t grandchild;
+
+        if (unshare(CLONE_NEWNET | CLONE_NEWUTS | CLONE_NEWIPC |
+                    CLONE_NEWCGROUP | CLONE_NEWPID) == -1)
+            _exit(2);
+        if (sethostname("joined-host", 11) == -1)
+            _exit(3);
+        grandchild = fork();
+        if (grandchild == 0) {
+            pause();
+            _exit(0);
+        }
+        if (write(ready[1], &grandchild, sizeof(grandchild)) !=
+            (ssize_t)sizeof(grandchild))
+            _exit(4);
+        pause();
+        _exit(0);
+    }
+    assert(read(ready[0], &init, sizeof(init)) == (ssize_t)sizeof(init));
+    owner = helper;
+    /* net, uts, and ipc come from the helper; pid is its new namespace. */
+    for (index = 0; index < 4; index++)
+        namespace_identity(outer[index], sizeof(outer[index]), owner,
+                           names[index]);
+    namespace_identity(outer[4], sizeof(outer[4]), init, "pid");
+    assert(snprintf(net_path, sizeof(net_path), "/proc/%lld/ns/net",
+                    (long long)owner) > 0);
+    assert(snprintf(uts_path, sizeof(uts_path), "/proc/%lld/ns/uts",
+                    (long long)owner) > 0);
+    assert(snprintf(ipc_path, sizeof(ipc_path), "/proc/%lld/ns/ipc",
+                    (long long)owner) > 0);
+    assert(snprintf(cgroup_path, sizeof(cgroup_path), "/proc/%lld/ns/cgroup",
+                    (long long)owner) > 0);
+    assert(snprintf(pid_path, sizeof(pid_path), "/proc/%lld/ns/pid",
+                    (long long)init) > 0);
+
+    assert(mkdtemp(root) != NULL);
+    settings = (struct process_settings){
+        .arguments = arguments,
+        .directory = "/",
+        .namespaces = DP_NAMESPACE_MOUNT,
+        .joins = {{DP_NAMESPACE_NETWORK, net_path},
+                  {DP_NAMESPACE_UTS, uts_path},
+                  {DP_NAMESPACE_IPC, ipc_path},
+                  {DP_NAMESPACE_CGROUP, cgroup_path},
+                  {DP_NAMESPACE_PID, pid_path}},
+        .join_count = 4};
+    if (can_restore_pid_namespace(pid_path)) {
+        settings.join_count = 5;
+        checked = 5;
+    }
+    request = (struct process_request){.settings = settings, .rootfs = root};
+    namespace_identity(pid_before, sizeof(pid_before), getpid(),
+                       "pid_for_children");
+
+    created = create_process(request);
+    assert(created.error == ERROR_NONE);
+    for (index = 0; index < checked; index++) {
+        namespace_identity(inner, sizeof(inner), created.process.id,
+                           names[index]);
+        assert(strcmp(inner, outer[index]) == 0);
+    }
+    /* The container does not share the namespaces it did not ask to join. */
+    namespace_identity(host_net, sizeof(host_net), getpid(), "net");
+    assert(strcmp(host_net, outer[0]) != 0);
+    assert(terminate_process(created.process) == ERROR_NONE);
+
+    /* Joining the PID namespace must not leave this process inside it. */
+    namespace_identity(pid_after, sizeof(pid_after), getpid(),
+                       "pid_for_children");
+    assert(strcmp(pid_before, pid_after) == 0);
+
+    /* A path of the wrong namespace kind is refused before any fork. */
+    request.settings.joins[0].path = uts_path;
+    assert(create_process(request).error == ERROR_NAMESPACE_CONFIG);
+    request.settings.joins[0].path = net_path;
+    /* A kind cannot be both created and joined. */
+    request.settings.namespaces |= DP_NAMESPACE_NETWORK;
+    assert(create_process(request).error == ERROR_NAMESPACE_CONFIG);
+
+    assert(kill(init, SIGKILL) == 0);
+    assert(kill(helper, SIGKILL) == 0);
+    assert(waitpid(helper, &status, 0) == helper);
+    assert(close(ready[0]) == 0);
+    assert(close(ready[1]) == 0);
+    assert(rmdir(root) == 0);
+}
+
 /** Join a process's mount namespace and report whether a path is visible. */
 static int path_visible_in_namespace(pid_t process, const char *path)
 {
@@ -1579,6 +1737,7 @@ void test_process_suite(void)
     test_process_handle_identity();
     test_terminate_foreign_process();
     test_process_enters_root_by_pivot();
+    test_process_joins_namespaces();
     test_process_reports_mount_failure_context();
     test_configured_device_nodes();
     test_standard_device_links();
