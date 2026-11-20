@@ -53,11 +53,8 @@ static bool unsupported_process_settings(const oci_config *config) {
          process->console_size != NULL ||
          configured_text(process->apparmor_profile) ||
          configured_text(process->selinux_label) ||
-         process->io_priority != NULL || process->scheduler != NULL ||
          process->exec_cpu_affinity != NULL ||
-         (process->user != NULL &&
-          (process->user->umask_present ||
-           configured_text(process->user->username)));
+         (process->user != NULL && configured_text(process->user->username));
 }
 
 /** Reject resource controllers which have no data-plane implementation. */
@@ -470,6 +467,17 @@ enum error_code validate_config(const oci_config *config) {
   if (error)
     return error;
   process = config_process(config);
+  if (process.umask_configured) {
+    error = dp_validate_umask(process.umask_value);
+    if (error)
+      return error;
+  }
+  error = dp_validate_scheduler(&process.scheduler);
+  if (error)
+    return error;
+  error = dp_validate_io_priority(&process.io_priority);
+  if (error)
+    return error;
   return dp_validate_sysctls(process.sysctl_names, process.sysctl_values,
                              process.sysctl_count, process.namespaces);
 }
@@ -520,6 +528,31 @@ struct process_settings config_process(const oci_config *config) {
   settings.no_new_privileges = config->process->no_new_privileges;
   settings.root_readonly =
       config->root->readonly_present && config->root->readonly;
+  if (config->process->user != NULL && config->process->user->umask_present) {
+    settings.umask_value = config->process->user->umask;
+    settings.umask_configured = true;
+  }
+  if (config->process->scheduler != NULL) {
+    const runtime_spec_schema_config_schema_process_scheduler *source =
+        config->process->scheduler;
+
+    settings.scheduler = (struct scheduler_settings){
+        .policy = source->policy,
+        .nice = source->nice,
+        .nice_present = source->nice_present,
+        .priority = source->priority,
+        .flags = source->flags,
+        .flag_count = source->flags_len,
+        .runtime = source->runtime,
+        .deadline = source->deadline,
+        .period = source->period,
+        .configured = true};
+  }
+  if (config->process->io_priority != NULL)
+    settings.io_priority = (struct io_priority_settings){
+        .class_name = config->process->io_priority->_class,
+        .priority = config->process->io_priority->priority,
+        .configured = true};
   settings.oom_score_adj = config->process->oom_score_adj;
   settings.oom_score_adj_configured = config->process->oom_score_adj_present;
   settings.capabilities = config_capabilities(config);

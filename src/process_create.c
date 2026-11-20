@@ -23,6 +23,12 @@ static enum error_code validate_request(struct process_request request) {
   if (settings.oom_score_adj_configured &&
       dp_validate_oom_score_adj(settings.oom_score_adj))
     return ERROR_PROCESS_OOM_SCORE_CONFIG;
+  if (settings.umask_configured && dp_validate_umask(settings.umask_value))
+    return ERROR_PROCESS_UMASK_CONFIG;
+  if (dp_validate_scheduler(&settings.scheduler))
+    return ERROR_PROCESS_SCHEDULER_CONFIG;
+  if (dp_validate_io_priority(&settings.io_priority))
+    return ERROR_PROCESS_IOPRIO_CONFIG;
   if (dp_validate_capabilities(&settings.capabilities))
     return ERROR_PROCESS_CAPABILITIES_CONFIG;
   if (dp_validate_seccomp(&settings.seccomp))

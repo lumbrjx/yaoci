@@ -12,6 +12,8 @@
 #include "yaoci/errors.h"
 
 struct mount_settings;
+struct scheduler_settings;
+struct io_priority_settings;
 struct namespace_join;
 struct device_settings;
 struct process_limit;
@@ -512,6 +514,26 @@ enum error_code dp_join_namespaces(const struct namespace_join *joins,
  */
 struct dp_pid_result dp_fork_joined(const struct namespace_join *joins,
                                     size_t count);
+
+/** Validate an OCI scheduler policy, priority, flags, and deadline values. */
+enum error_code dp_validate_scheduler(const struct scheduler_settings *settings);
+
+/** Apply the scheduler settings to the calling process. */
+enum error_code dp_apply_scheduler(const struct scheduler_settings *settings);
+
+/** Validate an OCI I/O priority class and level. */
+enum error_code dp_validate_io_priority(
+    const struct io_priority_settings *settings);
+
+/** Apply the I/O priority to the calling process. */
+enum error_code dp_apply_io_priority(
+    const struct io_priority_settings *settings);
+
+/** Validate that a umask fits the permission bits. */
+enum error_code dp_validate_umask(unsigned mask);
+
+/** Set the calling process's file-creation mask. */
+enum error_code dp_set_umask(unsigned mask);
 
 /** Set the hostname in the already-entered private UTS namespace. */
 enum error_code dp_set_hostname(const char *hostname);

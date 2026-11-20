@@ -71,6 +71,16 @@ const char *error_message(enum error_code code) {
     return "invalid process OOM score adjustment";
   case ERROR_PROCESS_OOM_SCORE:
     return "cannot apply process OOM score adjustment";
+  case ERROR_PROCESS_SCHEDULER_CONFIG:
+    return "invalid scheduler policy, priority, flags, or deadline values";
+  case ERROR_PROCESS_SCHEDULER:
+    return "cannot apply scheduler settings";
+  case ERROR_PROCESS_IOPRIO_CONFIG:
+    return "invalid I/O priority class or level";
+  case ERROR_PROCESS_IOPRIO:
+    return "cannot apply I/O priority";
+  case ERROR_PROCESS_UMASK_CONFIG:
+    return "umask must be between 0 and 0777";
   case ERROR_PROCESS_PRIVILEGES:
     return "cannot apply process privilege restrictions";
   case ERROR_PROCESS_CAPABILITIES_CONFIG:

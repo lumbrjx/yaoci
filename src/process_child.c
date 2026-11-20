@@ -50,6 +50,18 @@ static enum error_code apply_process_settings(
 
   if (error)
     return error;
+  /* Scheduling and I/O priority may need privileges dropped later. */
+  error = dp_apply_scheduler(&settings.scheduler);
+  if (error)
+    return error;
+  error = dp_apply_io_priority(&settings.io_priority);
+  if (error)
+    return error;
+  if (settings.umask_configured) {
+    error = dp_set_umask(settings.umask_value);
+    if (error)
+      return error;
+  }
   error = dp_set_limits(settings.limits, settings.limit_count);
   if (error)
     return error;

@@ -226,6 +226,27 @@ struct namespace_join {
   const char *path;
 };
 
+/** Borrowed OCI scheduler settings applied with sched_setattr(). */
+struct scheduler_settings {
+  const char *policy;
+  int nice;
+  int priority;
+  char **flags;
+  size_t flag_count;
+  uint64_t runtime;
+  uint64_t deadline;
+  uint64_t period;
+  bool nice_present;
+  bool configured;
+};
+
+/** Borrowed OCI I/O priority settings. */
+struct io_priority_settings {
+  const char *class_name;
+  int priority;
+  bool configured;
+};
+
 /** Borrowed settings used to prepare and execute a process. */
 struct process_settings {
   char **arguments;
@@ -250,6 +271,10 @@ struct process_settings {
   size_t sysctl_count;
   int oom_score_adj;
   bool oom_score_adj_configured;
+  struct scheduler_settings scheduler;
+  struct io_priority_settings io_priority;
+  unsigned umask_value;
+  bool umask_configured;
   bool terminal;
   bool no_new_privileges;
   bool root_readonly;

@@ -1,0 +1,90 @@
+# Decisions and guardrails
+
+This file records what the project owner and the agents working with them have agreed. It exists so that a new agent can keep the same quality bar and does not re-open settled questions. Read it with `AGENTS.md` (binding rules), `CLAUDE.md` (commands and architecture) and the plan files listed below.
+
+Each entry says whether it is an **owner rule** (stated by the owner, binding), an **agreed decision** (proposed in a session and accepted by the owner), or an **open question** (not decided; ask before choosing).
+
+## Where the plan lives
+
+| File | Purpose |
+|------|---------|
+| `NEXT.local.md` | The roadmap, in phases. Work from the first incomplete item unless the owner redirects. |
+| `FIX_PLAN.local.md` | The review findings from 2026-10-15, with a suggested order. All items are done. |
+| `DOCKER_INTEGRATION_FIXES.md` | Why the Docker-facing behavior looks the way it does (log format, PID file, state root, create handoff). |
+| `CLAUDE.md` | Build/test commands and the architecture. |
+| `AGENTS.md` | Binding repository rules. |
+
+`*.local.md` files are git-ignored on purpose. They are still the source of truth for progress: **tick an item when, and only when, the work is done and verified**, and add a short note when a part is deliberately left open (for example "needs a real-root run").
+
+## Owner rules (binding)
+
+1. **Never commit or push.** The owner does all Git commits and pushes. Leave changes in the working tree and say what changed. Do not offer to commit.
+2. **Raw OS and libc calls live only in `src/dp_*.c`.** Everything else uses the typed interfaces in `include/yaoci/dp.h`.
+3. **Reuse before adding.** Before a raw call in a data-plane file, look for an existing `dp_*` helper with the right semantics (for example `dp_write` for partial writes and `EINTR`). Add a new helper only when none fits, and keep resource-specific opening, validation and error mapping inside the owning operation instead of making a generic interface.
+4. **Run `make check` after any data-plane change.** It includes the boundary check.
+5. **The owner runs `make docker-test`.** It needs their sudo password and edits Docker's daemon config. Agents do not run it. Ask the owner to run it and to paste the failure if there is one.
+6. **Explain at the level asked.** When the owner says they do not understand something, rebuild the explanation from fundamentals and stay technical (real commands, real output, kernel semantics). Running a small demo in the scratchpad is welcome; do not put demos in the repo.
+
+## Code guardrails (agreed)
+
+- **No heap allocation and no `goto` in `src/`.** Use bounded stack buffers, early returns, and iterative walks with explicit depth caps (see `dp_cgroup_tree.c`, `dp_cgroup_signal.c`).
+- **Fail closed.** An OCI setting that yaoci cannot enforce is rejected in `validate_config` (`src/oci_config.c`) with `ERROR_UNSUPPORTED_OCI_CONFIG`. It is never silently ignored. When a setting becomes supported, remove its rejection and change the test that asserted the rejection, in the same change.
+- **Errors are values.** Functions return `enum error_code`; every new code gets a message in `src/errors.c`. Capture `errno` immediately, and report the primary failure before cleanup failures.
+- **The boundary script is a list.** `scripts/check-dp-boundary.sh` only catches calls it names. Add every new raw call name to it.
+- **Identity is a pidfd, not a number.** Never act on a stored PID with `kill(pid)` or `waitpid(pid)` for a process the runtime does not own. Open a handle with `dp_open_process` (pidfd first, then verify the start time while holding it) and signal through `dp_signal_handle`.
+- **Path handling is confined.** Anything resolved inside a rootfs uses `openat2` with `RESOLVE_IN_ROOT` (or `O_NOFOLLOW` walks for rule targets). Mount onto the opened descriptor's `/proc/self/fd/N`, never onto a re-walked string, and re-open the destination after mounting so follow-up steps act on the new mount.
+- **Apply privileged setup before privileges drop.** In the child, scheduler, I/O priority, umask and the root change happen before rlimits, capabilities and user; seccomp and `no_new_privs` come last, after the start gate. Keep that order when adding steps.
+- **Do not widen restrictions silently.** A bind remount must carry the source mount's flags (`dp_merge_bind_flags`); `nosuid`, `nodev`, `noexec` and read-only are never dropped by omission.
+
+## Behavior decisions (agreed)
+
+### Root filesystem
+- **`pivot_root` is the default** when the container has a mount namespace: the rootfs is first made its own private mount, then `pivot_root(".", ".")` and a lazy unmount of the old root.
+- **`--no-pivot` is the explicit alternative** (move the mount over `/`, then `chroot`). It keeps the old tree attached, so it is weaker, and exists for setups that cannot pivot.
+- **Without a mount namespace, plain `chroot` is used.** Pivoting there would change the host's root.
+- **`root.readonly` is enforced** by remounting only the rootfs mount read-only after configured mounts and path rules, so configured mounts stay writable.
+- **Tests must use a real temporary directory as rootfs, never `"/"`.** `pivot_root` cannot pivot into the mount it is already on.
+
+### Mounts
+- Destinations may pass through symlinks **only inside the rootfs** (`RESOLVE_IN_ROOT`). A dangling link, or a path of the wrong type, is rejected. Do not go back to refusing all symlinks.
+
+### Namespaces
+- `settings.namespaces` means **created**; `settings.joins` means **joined**. A kind is never both, duplicates are refused, and at most 8 are accepted.
+- **Joinable today:** network, IPC, UTS, cgroup, PID. **Still rejected:** mount, user, time.
+- A joined namespace is verified by its **descriptor** (nsfs magic and `NS_GET_NSTYPE`), not by its path.
+- PID is joined in the **parent just before the fork**, then the parent's PID namespace for children is restored. **If the restore fails, the child is killed and CREATE fails.** Do not weaken this to a warning.
+- Rules that depend on owning a namespace (hostname needs a created UTS namespace; `net.*` sysctls need a created network namespace; IPC keys need a created IPC namespace) are deliberate: they stop a container from changing a namespace it shares with something else.
+
+### Sysctls
+- Only `net.*`, `fs.mqueue.*` and the System V IPC keys are accepted, each requiring its created namespace and a mount namespace. Host-wide keys such as `vm.*` are refused. Names must be well-formed dotted keys; writes go through the container's own `/proc/sys`, which must be procfs.
+
+### Process settings
+- `umask` must be 0..0777. Scheduler uses `sched_setattr` and accepts the OCI flags except utilization clamps (the schema cannot carry their values). I/O priority classes are RT, BE and IDLE with levels 0..7.
+
+### Lifecycle
+- **DELETE of a `created` container works without `--force`** (matches runc). Only `running` requires it.
+- **Forced DELETE proves cleanup before removing state**: kill the owned cgroup, terminate the process through its handle, wait (bounded) for `populated 0`, remove nested cgroups child-first. If cleanup cannot be proven, return the error and keep the state so DELETE can be retried.
+- A cgroup that is already gone counts as empty; this is why `dp_cgroup_open` reports `ERROR_CGROUP_OPEN` for `ENOENT`.
+
+### Docker compatibility
+- Runtime logs are runc-compatible JSON when `--log-format json`; the PID file has no trailing newline; the state root can be nested and under a symlinked `/var/run`; Docker's normal lifecycle never calls `state`. Details in `DOCKER_INTEGRATION_FIXES.md`.
+- The Docker test must restore the daemon config on success, failure and interruption. Do not weaken that.
+
+## Quality bar for every change (how this session worked)
+
+1. **Read the plan, then the code.** Find the owning `dp_*` helper before writing anything.
+2. **Write the test with the change, and prove the test can fail.** After a test passes, temporarily break the fix (for example turn off `RESOLVE_IN_ROOT` symlink following, or force `chroot`), confirm the new test fails, then restore the code. Check the working tree afterwards.
+3. **Run `make check`** (lint with `-Werror`, boundary check, unit tests, user-namespace tests). Also run the clang sanitizer command from `CLAUDE.md` after memory- or fd-heavy changes.
+4. **Clean up after yourself.** Remove temp directories your failed runs left in `/tmp`, and kill stray `test_runtime` processes. Use `pkill -x name`, never `pkill -f`, which can match your own shell. Redirect long test output to a file and use `timeout -s KILL` so an aborted test cannot hang the shell.
+5. **Report honestly.** Say what passed, what was only tested in a user namespace, and what was not run at all (Docker, real root, RT scheduling, PID-join restore). Do not tick a plan item as fully verified when part of it is not.
+6. **Update the plan files** in the same session as the work.
+7. **Do not expand scope.** If a change reveals a related gap, record it in the plan instead of fixing it in the same change, unless the owner asks.
+
+## Known limits and open questions
+
+- **Minimum kernel is not decided** (plan Phase 5). The code already depends on `openat2` (5.6), `mount_setattr` (5.12) and pidfds (5.3). Ask the owner before adding a fallback or a stated minimum.
+- **User namespaces and rootless mode are not implemented** (`dp_enter_namespaces` returns `ERROR_NAMESPACE_UNSUPPORTED` for them). This blocks user-namespace joins and rootless operation.
+- **Not yet verified under real root or Docker:** the PID-namespace join (the user-namespace test environment cannot switch back, so that part of the test is skipped there), RT and deadline scheduling, `docker run --network container:x`, and `--no-pivot` end to end. Ask the owner to run these when relevant.
+- **`terminate_verified_process` still reaps by PID** after signalling through the handle. Safe for the runtime's own children; waiting with `waitid(P_PIDFD)` would remove the remaining window for non-children.
+- **`clang-format` and gcc's sanitizer runtimes are not installed.** Use clang for ASan/UBSan.
+- **Not started (plan Phase 4/5/6/7):** hooks, AppArmor, SELinux, ordered device-policy semantics, structured error propagation and failure-injection tests, the developer wiki, `CONTRIBUTING.md`, `CHANGELOG.md`, packaging and CI.

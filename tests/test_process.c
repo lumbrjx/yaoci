@@ -12,6 +12,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/statvfs.h>
 #include <sys/vfs.h>
 #include <sys/wait.h>
@@ -564,13 +565,30 @@ static void test_terminal_process_is_created(void)
     assert(close(created.terminal_master) == 0);
 }
 
-/** Exercise standard /dev links and container-local PTY allocation. */
+/** Build "<base>/<name>" for fixture setup. */
+static void join_path(char *out, size_t size, const char *base,
+                      const char *name)
+{
+    assert(snprintf(out, size, "%s/%s", base, name) > 0);
+}
+
+/**
+ * Exercise standard /dev links and container-local PTY allocation. The rootfs
+ * is a temporary directory (pivot_root cannot pivot into "/") that borrows the
+ * host's /usr, so it needs a host with the merged-/usr layout.
+ */
 static void test_process_uses_standard_device_links(void)
 {
+    static const char *const usr_links[][2] = {
+        {"bin", "usr/bin"}, {"lib", "usr/lib"}, {"lib64", "usr/lib64"}};
+    char root[] = "/tmp/yaoci-dev-links.XXXXXX";
+    char path[PATH_MAX];
     char output[64];
     char *dev_options[] = {"nosuid", "mode=755", "size=65536"};
     char *devpts_options[] = {"nosuid", "noexec", "newinstance",
                               "ptmxmode=0666", "mode=0620"};
+    char *usr_options[] = {"rbind", "rprivate"};
+    char *proc_options[] = {"nosuid", "noexec", "nodev"};
     char *arguments[] = {
         "/bin/sh", "-c",
         "test \"$(readlink /dev/fd)\" = /proc/self/fd && "
@@ -583,7 +601,17 @@ static void test_process_uses_standard_device_links(void)
     struct process_settings settings = {
         .arguments = arguments,
         .directory = "/",
-        .mounts = {{.source = "tmpfs",
+        .mounts = {{.source = "/usr",
+                    .destination = "/usr",
+                    .filesystem = "bind",
+                    .options = usr_options,
+                    .option_count = 2},
+                   {.source = "proc",
+                    .destination = "/proc",
+                    .filesystem = "proc",
+                    .options = proc_options,
+                    .option_count = 3},
+                   {.source = "tmpfs",
                     .destination = "/dev",
                     .filesystem = "tmpfs",
                     .options = dev_options,
@@ -593,16 +621,22 @@ static void test_process_uses_standard_device_links(void)
                     .filesystem = "devpts",
                     .options = devpts_options,
                     .option_count = 5}},
-        .mount_count = 2,
+        .mount_count = 4,
         .terminal = true,
         .namespaces = DP_NAMESPACE_MOUNT};
-    struct process_request request = {.settings = settings, .rootfs = "/"};
+    struct process_request request = {.settings = settings, .rootfs = root};
     struct process_result created;
     struct pollfd ready;
     ssize_t length;
+    size_t index;
 
     if (geteuid() != 0 || !running_in_initial_user_namespace())
         return;
+    assert(mkdtemp(root) != NULL);
+    for (index = 0; index < 3; index++) {
+        join_path(path, sizeof(path), root, usr_links[index][0]);
+        assert(symlink(usr_links[index][1], path) == 0);
+    }
     created = create_process(request);
     assert(created.error == ERROR_NONE);
     assert(start_process(created.process, created.execution_channel) ==
@@ -615,6 +649,19 @@ static void test_process_uses_standard_device_links(void)
     assert(strcmp(output, "dev-links-ok") == 0);
     assert(terminate_process(created.process) == ERROR_NONE);
     assert(close(created.terminal_master) == 0);
+
+    /* The mounts lived in the child's namespace; remove what was created. */
+    for (index = 0; index < 3; index++) {
+        join_path(path, sizeof(path), root, usr_links[index][0]);
+        assert(unlink(path) == 0);
+    }
+    join_path(path, sizeof(path), root, "usr");
+    assert(rmdir(path) == 0);
+    join_path(path, sizeof(path), root, "proc");
+    assert(rmdir(path) == 0);
+    join_path(path, sizeof(path), root, "dev");
+    assert(rmdir(path) == 0);
+    assert(rmdir(root) == 0);
 }
 
 static void test_process_inherits_standard_output(void)
@@ -837,13 +884,6 @@ static void test_process_applies_filesystem_mounts(void)
     assert(unlink(source) == 0);
     assert(rmdir(rootfs) == 0);
     assert(rmdir(temporary_root) == 0);
-}
-
-/** Build "<base>/<name>" for fixture setup. */
-static void join_path(char *out, size_t size, const char *base,
-                      const char *name)
-{
-    assert(snprintf(out, size, "%s/%s", base, name) > 0);
 }
 
 /** Verify mount destinations resolve symlinks inside the rootfs only. */
@@ -1194,6 +1234,65 @@ static void test_terminate_foreign_process(void)
     assert(waitpid(parent, &status, 0) == parent);
     assert(close(channel[0]) == 0);
     assert(close(channel[1]) == 0);
+}
+
+/** Verify umask, scheduler, and I/O priority are applied before execution. */
+static void test_process_applies_scheduling(void)
+{
+    char root[] = "/tmp/yaoci-sched.XXXXXX";
+    char status_path[64];
+    char line[256];
+    char *arguments[] = {"/not-started", NULL};
+    struct process_settings settings = {
+        .arguments = arguments,
+        .directory = "/",
+        .namespaces = DP_NAMESPACE_MOUNT,
+        .umask_value = 027,
+        .umask_configured = true,
+        .scheduler = {.policy = "SCHED_BATCH", .nice = 5,
+                      .nice_present = true, .configured = true},
+        .io_priority = {.class_name = "IOPRIO_CLASS_BE", .priority = 3,
+                        .configured = true}};
+    struct process_request request;
+    struct process_result created;
+    FILE *status;
+    bool found = false;
+
+    if (geteuid() != 0)
+        return;
+    assert(mkdtemp(root) != NULL);
+    request = (struct process_request){.settings = settings, .rootfs = root};
+
+    /* An invalid value is refused before any process starts. */
+    request.settings.scheduler.policy = "SCHED_NOPE";
+    assert(create_process(request).error == ERROR_PROCESS_SCHEDULER_CONFIG);
+    request.settings.scheduler = settings.scheduler;
+    request.settings.umask_value = 01000;
+    assert(create_process(request).error == ERROR_PROCESS_UMASK_CONFIG);
+    request.settings.umask_value = settings.umask_value;
+
+    created = create_process(request);
+    assert(created.error == ERROR_NONE);
+    assert(sched_getscheduler(created.process.id) == SCHED_BATCH);
+    errno = 0;
+    assert(getpriority(PRIO_PROCESS, (id_t)created.process.id) == 5 &&
+           errno == 0);
+    assert(syscall(SYS_ioprio_get, 1, created.process.id) ==
+           ((2 << 13) | 3));
+    assert(snprintf(status_path, sizeof(status_path), "/proc/%lld/status",
+                    (long long)created.process.id) > 0);
+    status = fopen(status_path, "r");
+    assert(status != NULL);
+    while (fgets(line, sizeof(line), status) != NULL) {
+        if (strncmp(line, "Umask:", 6) == 0) {
+            assert(strtoul(line + 6, NULL, 8) == 027);
+            found = true;
+        }
+    }
+    assert(fclose(status) == 0);
+    assert(found);
+    assert(terminate_process(created.process) == ERROR_NONE);
+    assert(rmdir(root) == 0);
 }
 
 /** Read the namespace identity "kind:[inode]" of a process. */
@@ -1738,6 +1837,7 @@ void test_process_suite(void)
     test_terminate_foreign_process();
     test_process_enters_root_by_pivot();
     test_process_joins_namespaces();
+    test_process_applies_scheduling();
     test_process_reports_mount_failure_context();
     test_configured_device_nodes();
     test_standard_device_links();

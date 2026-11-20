@@ -302,6 +302,73 @@ static void test_sysctl_validation(void)
     assert(dp_validate_sysctls(NULL, NULL, 1, all) == ERROR_SYSCTL_CONFIG);
 }
 
+/** Verify scheduler, I/O priority, and umask settings are range checked. */
+static void test_scheduling_validation(void)
+{
+    char *reset[] = {"SCHED_FLAG_RESET_ON_FORK"};
+    char *unknown[] = {"SCHED_FLAG_UTIL_CLAMP_MIN"};
+    struct scheduler_settings other = {.policy = "SCHED_OTHER", .nice = 5,
+                                       .nice_present = true,
+                                       .configured = true};
+    struct scheduler_settings fifo = {.policy = "SCHED_FIFO", .priority = 10,
+                                      .configured = true};
+    struct scheduler_settings deadline = {.policy = "SCHED_DEADLINE",
+                                          .runtime = 10, .deadline = 20,
+                                          .period = 30, .configured = true};
+    struct scheduler_settings bad;
+    struct io_priority_settings best = {.class_name = "IOPRIO_CLASS_BE",
+                                        .priority = 3, .configured = true};
+    struct io_priority_settings bad_io;
+
+    assert(dp_validate_scheduler(NULL) == ERROR_NONE);
+    assert(dp_validate_scheduler(&(struct scheduler_settings){0}) ==
+           ERROR_NONE);
+    assert(dp_validate_scheduler(&other) == ERROR_NONE);
+    assert(dp_validate_scheduler(&fifo) == ERROR_NONE);
+    assert(dp_validate_scheduler(&deadline) == ERROR_NONE);
+    bad = other;
+    bad.flags = reset;
+    bad.flag_count = 1;
+    assert(dp_validate_scheduler(&bad) == ERROR_NONE);
+    bad.flags = unknown;
+    assert(dp_validate_scheduler(&bad) == ERROR_PROCESS_SCHEDULER_CONFIG);
+    bad = other;
+    bad.policy = "SCHED_NOPE";
+    assert(dp_validate_scheduler(&bad) == ERROR_PROCESS_SCHEDULER_CONFIG);
+    bad = other;
+    bad.nice = 20;
+    assert(dp_validate_scheduler(&bad) == ERROR_PROCESS_SCHEDULER_CONFIG);
+    /* Real-time policies need a priority; others must not have one. */
+    bad = fifo;
+    bad.priority = 0;
+    assert(dp_validate_scheduler(&bad) == ERROR_PROCESS_SCHEDULER_CONFIG);
+    bad.priority = 100;
+    assert(dp_validate_scheduler(&bad) == ERROR_PROCESS_SCHEDULER_CONFIG);
+    bad = other;
+    bad.priority = 1;
+    assert(dp_validate_scheduler(&bad) == ERROR_PROCESS_SCHEDULER_CONFIG);
+    /* Deadline parameters must satisfy runtime <= deadline <= period. */
+    bad = deadline;
+    bad.runtime = 25;
+    assert(dp_validate_scheduler(&bad) == ERROR_PROCESS_SCHEDULER_CONFIG);
+    bad = other;
+    bad.runtime = 1;
+    assert(dp_validate_scheduler(&bad) == ERROR_PROCESS_SCHEDULER_CONFIG);
+
+    assert(dp_validate_io_priority(NULL) == ERROR_NONE);
+    assert(dp_validate_io_priority(&best) == ERROR_NONE);
+    bad_io = best;
+    bad_io.priority = 8;
+    assert(dp_validate_io_priority(&bad_io) == ERROR_PROCESS_IOPRIO_CONFIG);
+    bad_io = best;
+    bad_io.class_name = "IOPRIO_CLASS_NONE";
+    assert(dp_validate_io_priority(&bad_io) == ERROR_PROCESS_IOPRIO_CONFIG);
+
+    assert(dp_validate_umask(0) == ERROR_NONE);
+    assert(dp_validate_umask(0777) == ERROR_NONE);
+    assert(dp_validate_umask(01000) == ERROR_PROCESS_UMASK_CONFIG);
+}
+
 /** Verify namespace joins accept only real namespace files of the right type. */
 static void test_namespace_join_validation(void)
 {
@@ -433,18 +500,26 @@ static void test_unsupported_config_settings(void)
     assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
     config->process->selinux_label = NULL;
     config->process->user->umask_present = 1;
-    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    config->process->user->umask = 022;
+    assert(validate_config(config) == ERROR_NONE);
+    assert(config_process(config).umask_configured &&
+           config_process(config).umask_value == 022);
+    config->process->user->umask = 01000;
+    assert(validate_config(config) == ERROR_PROCESS_UMASK_CONFIG);
+    config->process->user->umask = 0;
     config->process->user->umask_present = 0;
+    assert(!config_process(config).umask_configured);
     config->process->user->username = "user";
     assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
     config->process->user->username = NULL;
+    /* A scheduler or I/O priority with no policy or class is invalid. */
     config->process->scheduler =
         &(runtime_spec_schema_config_schema_process_scheduler){0};
-    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    assert(validate_config(config) == ERROR_PROCESS_SCHEDULER_CONFIG);
     config->process->scheduler = NULL;
     config->process->io_priority =
         &(runtime_spec_schema_config_schema_process_io_priority){0};
-    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    assert(validate_config(config) == ERROR_PROCESS_IOPRIO_CONFIG);
     config->process->io_priority = NULL;
     config->process->exec_cpu_affinity =
         &(runtime_spec_schema_config_schema_process_exec_cpu_affinity){0};
@@ -1660,6 +1735,7 @@ void test_basic_suite(void)
     test_invalid_config_is_rejected();
     test_config_is_loaded();
     test_bind_flag_merge();
+    test_scheduling_validation();
     test_namespace_join_validation();
     test_namespace_join_config();
     test_sysctl_validation();
