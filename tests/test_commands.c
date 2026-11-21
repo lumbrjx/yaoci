@@ -149,8 +149,72 @@ static void test_start_keeps_failed_execution_out_of_running_state(void)
     assert(rmdir(temporary_root) == 0);
 }
 
+/** Read the single-letter state of a process from /proc, or '?' if gone. */
+static char process_state_letter(long process)
+{
+    char path[64];
+    char text[256] = {0};
+    char *close_paren;
+    int descriptor;
+
+    assert(snprintf(path, sizeof(path), "/proc/%ld/stat", process) > 0);
+    descriptor = open(path, O_RDONLY);
+    if (descriptor < 0)
+        return '?';
+    assert(read(descriptor, text, sizeof(text) - 1) > 0);
+    assert(close(descriptor) == 0);
+    close_paren = strrchr(text, ')');
+    return close_paren != NULL ? close_paren[2] : '?';
+}
+
+/** Forced DELETE must clean up descendants that outlive the container's init. */
+static void test_delete_cleans_up_after_init_exits(void)
+{
+    char temporary_root[] = "/tmp/yaoci-orphan.XXXXXX";
+    const char *cgroup_path = "/sys/fs/cgroup/yaoci-orphan-test";
+    char procs[PATH_MAX];
+    char byte;
+    struct global_options global = {0};
+    struct create_options create = {
+        .bundle = "tests/fixtures/orphan", .container_id = "orphan-test"};
+    struct start_options start = {"orphan-test"};
+    struct delete_options delete = {"orphan-test", true};
+    struct state_session session;
+    long init;
+    int descriptor;
+    int waited;
+
+    if (geteuid() != 0 || !running_in_initial_user_namespace())
+        return;
+    assert(mkdtemp(temporary_root) != NULL);
+    global.root = temporary_root;
+    assert(cmd_create(&global, &create) == 0);
+    session = open_state(global.root, create.container_id);
+    assert(session.error == ERROR_NONE);
+    init = (long)session.state.process.id;
+    close_state(&session);
+    assert(cmd_start(&global, &start) == 0);
+
+    /* Init backgrounds a sleep and exits; wait until it is a zombie. */
+    for (waited = 0; waited < 100 && process_state_letter(init) != 'Z';
+         waited++)
+        usleep(20000);
+    assert(process_state_letter(init) == 'Z');
+    assert(snprintf(procs, sizeof(procs), "%s/cgroup.procs", cgroup_path) > 0);
+    descriptor = open(procs, O_RDONLY);
+    assert(descriptor >= 0);
+    assert(read(descriptor, &byte, 1) == 1); /* the orphaned sleep remains */
+    assert(close(descriptor) == 0);
+
+    assert(cmd_delete(&global, &delete) == 0);
+    assert(access(cgroup_path, F_OK) == -1 && errno == ENOENT);
+    assert(process_state_letter(init) == '?');
+    assert(rmdir(temporary_root) == 0);
+}
+
 void test_command_suite(void)
 {
     test_commands_complete_the_container_lifecycle();
     test_start_keeps_failed_execution_out_of_running_state();
+    test_delete_cleans_up_after_init_exits();
 }
