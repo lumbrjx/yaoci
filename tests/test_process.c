@@ -31,7 +31,7 @@
 #include "tests.h"
 
 /** Return whether the process appears to run in the initial user namespace. */
-static bool running_in_initial_user_namespace(void)
+bool running_in_initial_user_namespace(void)
 {
     unsigned long inside;
     unsigned long outside;

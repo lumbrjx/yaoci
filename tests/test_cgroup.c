@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -347,7 +348,8 @@ static void test_filesystem_cgroup_lifecycle(void) {
                  .minor_set = true,
                  .allow = false}},
       .rule_count = 2};
-  assert(dp_cgroup_set_devices(cgroup, &io) == ERROR_CGROUP_CONFIG);
+  /* Broad allow then specific deny is valid; the fake cgroup cannot attach. */
+  assert(dp_cgroup_set_devices(cgroup, &io) == ERROR_CGROUP_RESOURCES);
   assert(dp_cgroup_has_process(cgroup, getpid()) == ERROR_CGROUP_VERIFY);
   create_control_file(processes);
   assert(dp_cgroup_has_process(cgroup, getpid()) == ERROR_CGROUP_MEMBERSHIP);
@@ -466,6 +468,166 @@ static void test_systemd_scope_identity(void) {
   assert(handle.error == ERROR_CGROUP_CONFIG);
 }
 
+/** Outcome bits a probe child reports for the devices a policy governs. */
+enum device_probe {
+  PROBE_NULL_READ = 1U << 0,
+  PROBE_NULL_WRITE = 1U << 1,
+  PROBE_NULL_BOTH = 1U << 2,
+  PROBE_ZERO_READ = 1U << 3,
+  PROBE_ZERO_WRITE = 1U << 4,
+  PROBE_NULL_MKNOD = 1U << 5,
+  PROBE_ZERO_MKNOD = 1U << 6,
+};
+
+/** Return whether opening a device with these flags succeeds. */
+static bool probe_open(const char *path, int flags) {
+  int descriptor = open(path, flags);
+
+  if (descriptor < 0)
+    return false;
+  assert(close(descriptor) == 0);
+  return true;
+}
+
+/** Return whether creating a character node is allowed, removing it again. */
+static bool probe_mknod(const char *directory, unsigned minor) {
+  char path[PATH_MAX];
+  bool allowed;
+
+  assert(snprintf(path, sizeof(path), "%s/node", directory) > 0);
+  allowed = mknod(path, S_IFCHR | 0600, makedev(1, minor)) == 0;
+  if (allowed)
+    assert(unlink(path) == 0);
+  return allowed;
+}
+
+/** Run the probes inside a child that already joined the policy's cgroup. */
+static unsigned run_device_probes(const char *directory) {
+  unsigned result = 0;
+
+  if (probe_open("/dev/null", O_RDONLY))
+    result |= PROBE_NULL_READ;
+  if (probe_open("/dev/null", O_WRONLY))
+    result |= PROBE_NULL_WRITE;
+  if (probe_open("/dev/null", O_RDWR))
+    result |= PROBE_NULL_BOTH;
+  if (probe_open("/dev/zero", O_RDONLY))
+    result |= PROBE_ZERO_READ;
+  if (probe_open("/dev/zero", O_WRONLY))
+    result |= PROBE_ZERO_WRITE;
+  if (probe_mknod(directory, 3))
+    result |= PROBE_NULL_MKNOD;
+  if (probe_mknod(directory, 5))
+    result |= PROBE_ZERO_MKNOD;
+  return result;
+}
+
+/**
+ * Attach the policy to a fresh real cgroup, move a child into it, and return
+ * what the kernel let that child do. Only valid as real root.
+ */
+static unsigned probe_policy(const struct cgroup_device_policy *policy,
+                             const char *directory) {
+  struct cgroup_resources resources = {.devices = *policy};
+  char path[64];
+  struct dp_cgroup cgroup;
+  int gate[2];
+  pid_t child;
+  int status;
+  char byte = 'g';
+
+  assert(snprintf(path, sizeof(path), "yaoci-devtest-%ld", (long)getpid()) > 0);
+  cgroup = dp_cgroup_prepare("/sys/fs/cgroup", path);
+  assert(cgroup.error == ERROR_NONE);
+  assert(dp_cgroup_set_devices(cgroup, &resources) == ERROR_NONE);
+  assert(pipe(gate) == 0);
+  child = fork();
+  assert(child >= 0);
+  if (child == 0) {
+    char wait;
+
+    close(gate[1]);
+    if (read(gate[0], &wait, 1) != 1)
+      _exit(255);
+    _exit((int)run_device_probes(directory));
+  }
+  close(gate[0]);
+  assert(dp_cgroup_join(cgroup, child) == ERROR_NONE);
+  assert(write(gate[1], &byte, 1) == 1);
+  close(gate[1]);
+  assert(waitpid(child, &status, 0) == child);
+  assert(WIFEXITED(status));
+  dp_cgroup_close(cgroup);
+  assert(dp_cgroup_remove("/sys/fs/cgroup", path) == ERROR_NONE);
+  return (unsigned)WEXITSTATUS(status);
+}
+
+/** Build one policy rule for the kernel enforcement tests. */
+static struct cgroup_device_rule device_rule(bool allow, bool all_types,
+                                             bool specific, unsigned minor,
+                                             unsigned access) {
+  return (struct cgroup_device_rule){
+      .major = 1,
+      .minor = minor,
+      .access = access,
+      .type = all_types ? CGROUP_DEVICE_ALL : CGROUP_DEVICE_CHAR,
+      .major_set = specific,
+      .minor_set = specific,
+      .allow = allow};
+}
+
+/** Verify the kernel enforces ordered, overlapping device rules. */
+static void test_device_policy_enforcement(void) {
+  const unsigned rwm =
+      CGROUP_DEVICE_READ | CGROUP_DEVICE_WRITE | CGROUP_DEVICE_MKNOD;
+  char directory[] = "/tmp/yaoci-devpolicy.XXXXXX";
+  struct cgroup_device_policy policy;
+  unsigned everything_but_null = PROBE_ZERO_READ | PROBE_ZERO_WRITE |
+                                 PROBE_ZERO_MKNOD;
+
+  if (geteuid() != 0 || !running_in_initial_user_namespace())
+    return;
+  assert(mkdtemp(directory) != NULL);
+
+  /* Broad allow, then a specific deny: /dev/null is shut, /dev/zero is not. */
+  policy = (struct cgroup_device_policy){
+      .rules = {device_rule(false, true, false, 0, rwm),
+                device_rule(true, false, false, 0, rwm),
+                device_rule(false, false, true, 3, rwm)},
+      .rule_count = 3};
+  assert(probe_policy(&policy, directory) == everything_but_null);
+
+  /* Per-permission: /dev/null loses write only, so read works, read+write not. */
+  policy = (struct cgroup_device_policy){
+      .rules = {device_rule(false, true, false, 0, rwm),
+                device_rule(true, false, true, 3, rwm),
+                device_rule(false, false, true, 3, CGROUP_DEVICE_WRITE)},
+      .rule_count = 3};
+  assert(probe_policy(&policy, directory) ==
+         (PROBE_NULL_READ | PROBE_NULL_MKNOD));
+
+  /* Overlap: a specific read rule plus a wildcard write rule are independent. */
+  policy = (struct cgroup_device_policy){
+      .rules = {device_rule(false, true, false, 0, rwm),
+                device_rule(true, false, true, 3, CGROUP_DEVICE_READ),
+                device_rule(true, false, false, 0, CGROUP_DEVICE_WRITE)},
+      .rule_count = 3};
+  assert(probe_policy(&policy, directory) ==
+         (PROBE_NULL_READ | PROBE_NULL_WRITE | PROBE_NULL_BOTH |
+          PROBE_ZERO_WRITE));
+
+  /* Order matters: allow after deny restores only the bits it names. */
+  policy = (struct cgroup_device_policy){
+      .rules = {device_rule(true, false, false, 0, rwm),
+                device_rule(false, false, true, 3, rwm),
+                device_rule(true, false, true, 3, CGROUP_DEVICE_READ)},
+      .rule_count = 3};
+  assert(probe_policy(&policy, directory) ==
+         (PROBE_NULL_READ | PROBE_ZERO_READ | PROBE_ZERO_WRITE |
+          PROBE_ZERO_MKNOD));
+  assert(rmdir(directory) == 0);
+}
+
 void test_cgroup_suite(void) {
   test_filesystem_cgroup_lifecycle();
   test_cgroup_rejects_unsafe_paths();
@@ -473,4 +635,5 @@ void test_cgroup_suite(void) {
   test_cgroup_signal_tree();
   test_cgroup_atomic_kill();
   test_cgroup_tree_cleanup();
+  test_device_policy_enforcement();
 }

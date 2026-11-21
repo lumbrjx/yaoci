@@ -11,15 +11,18 @@
 /*
  * This file performs two separate jobs during container creation:
  *
- * 1. Reduce the ordered OCI rules to a default decision plus exceptions.
- * 2. Encode that policy as a cgroup-device BPF program and attach it.
+ * 1. Validate the ordered OCI device rules.
+ * 2. Encode them as a cgroup-device BPF program and attach it.
  *
- * The generated program is executed later by the kernel whenever a process in
- * the cgroup attempts to create, read, or write a device node.
+ * The program keeps a mask of allowed read/write/mknod bits, starts it at
+ * "nothing allowed", and applies every matching rule in order: an allow rule
+ * sets its bits, a deny rule clears them. A request is allowed only when every
+ * bit it asks for is in the mask, so later rules override earlier ones for the
+ * bits they name and each permission is decided independently.
  */
 
-#define DEVICE_PROGRAM_FIXED_INSNS 8
-#define DEVICE_PROGRAM_RULE_INSNS 8
+#define DEVICE_PROGRAM_FIXED_INSNS 16
+#define DEVICE_PROGRAM_RULE_INSNS 4
 #define DEVICE_PROGRAM_MAX                                                \
   (DEVICE_PROGRAM_FIXED_INSNS +                                          \
    CGROUP_DEVICE_RULE_MAX * DEVICE_PROGRAM_RULE_INSNS)
@@ -29,13 +32,6 @@ struct device_program {
   struct bpf_insn instructions[DEVICE_PROGRAM_MAX];
   size_t count;
   bool full;
-};
-
-/** Final cgroup-v1-compatible policy compiled without dynamic allocation. */
-struct compiled_device_policy {
-  struct cgroup_device_rule rules[CGROUP_DEVICE_RULE_MAX];
-  size_t rule_count;
-  bool default_allow;
 };
 
 /** Construct one eBPF instruction without architecture-specific assembly. */
@@ -98,6 +94,8 @@ static void begin_program(struct device_program *program) {
                             offsetof(struct bpf_cgroup_dev_ctx, major), 0));
   emit(program, instruction(BPF_LDX | BPF_W | BPF_MEM, BPF_REG_5, BPF_REG_1,
                             offsetof(struct bpf_cgroup_dev_ctx, minor), 0));
+  /* R6 = permissions granted so far; the policy starts by granting nothing. */
+  emit(program, instruction(BPF_ALU64 | BPF_MOV | BPF_K, BPF_REG_6, 0, 0, 0));
 }
 
 /** Translate the normalized device kind into the kernel context value. */
@@ -109,11 +107,11 @@ static unsigned device_type(enum cgroup_device_type type) {
   return 0;
 }
 
-/** Emit one exception which returns immediately when it fully matches. */
+/** Emit one ordered rule: when the device matches, update the granted mask. */
 static void emit_rule(struct device_program *program,
                       const struct cgroup_device_rule *rule) {
-  /* One rule can reject on type, major, minor, or access. */
-  size_t branches[4];
+  /* One rule can skip itself on type, major, or minor. */
+  size_t branches[3];
   size_t branch_count = 0;
   size_t index;
   unsigned type = device_type(rule->type);
@@ -132,154 +130,45 @@ static void emit_rule(struct device_program *program,
     branches[branch_count++] =
         emit(program, instruction(BPF_JMP | BPF_JNE | BPF_K, BPF_REG_5, 0, 0,
                                   (int)rule->minor));
-  /*
-   * R3 is the requested access. Intersecting it with the rule in temporary R0
-   * must reproduce all of R3, otherwise this rule does not cover the request.
-   * A rule containing all r/w/m bits needs no access comparison.
-   */
-  if (rule->access !=
-      (CGROUP_DEVICE_MKNOD | CGROUP_DEVICE_READ | CGROUP_DEVICE_WRITE)) {
-    emit(program,
-         instruction(BPF_ALU64 | BPF_MOV | BPF_X, BPF_REG_0, BPF_REG_3, 0, 0));
-    emit(program, instruction(BPF_ALU64 | BPF_AND | BPF_K, BPF_REG_0, 0, 0,
+  /* A matching rule grants or revokes exactly the bits it names. */
+  if (rule->allow)
+    emit(program, instruction(BPF_ALU64 | BPF_OR | BPF_K, BPF_REG_6, 0, 0,
                               (int)rule->access));
-    branches[branch_count++] =
-        emit(program, instruction(BPF_JMP | BPF_JNE | BPF_X, BPF_REG_0,
-                                  BPF_REG_3, 0, 0));
-  }
-  /* A complete match ends evaluation with the exception's decision. */
-  emit(program, instruction(BPF_ALU64 | BPF_MOV | BPF_K, BPF_REG_0, 0, 0,
-                            rule->allow ? 1 : 0));
-  emit(program, instruction(BPF_JMP | BPF_EXIT, 0, 0, 0, 0));
+  else
+    emit(program, instruction(BPF_ALU64 | BPF_AND | BPF_K, BPF_REG_6, 0, 0,
+                              (int)~rule->access));
   /* The next instruction is now known, so failed checks can jump to it. */
   for (index = 0; index < branch_count; index++)
     skip_to_end(program, branches[index]);
 }
 
-/** Finish with the policy's default decision. */
-static void finish_program(struct device_program *program, bool allow) {
-  emit(program, instruction(BPF_ALU64 | BPF_MOV | BPF_K, BPF_REG_0, 0, 0,
-                            allow ? 1 : 0));
+/** Finish: allow only when every requested bit is in the granted mask. */
+static void finish_program(struct device_program *program) {
+  /* R0 = requested & granted; equal to the request means nothing was refused. */
+  emit(program,
+       instruction(BPF_ALU64 | BPF_MOV | BPF_X, BPF_REG_0, BPF_REG_3, 0, 0));
+  emit(program,
+       instruction(BPF_ALU64 | BPF_AND | BPF_X, BPF_REG_0, BPF_REG_6, 0, 0));
+  /* Skip the allow block (two instructions) when a requested bit is missing. */
+  emit(program, instruction(BPF_JMP | BPF_JNE | BPF_X, BPF_REG_0, BPF_REG_3, 2,
+                            0));
+  emit(program, instruction(BPF_ALU64 | BPF_MOV | BPF_K, BPF_REG_0, 0, 0, 1));
+  emit(program, instruction(BPF_JMP | BPF_EXIT, 0, 0, 0, 0));
+  emit(program, instruction(BPF_ALU64 | BPF_MOV | BPF_K, BPF_REG_0, 0, 0, 0));
   emit(program, instruction(BPF_JMP | BPF_EXIT, 0, 0, 0, 0));
 }
 
-/** Return whether two rules select exactly the same device set. */
-static bool same_device(const struct cgroup_device_rule *left,
-                        const struct cgroup_device_rule *right) {
-  return left->type == right->type && left->major_set == right->major_set &&
-         left->minor_set == right->minor_set &&
-         (!left->major_set || left->major == right->major) &&
-         (!left->minor_set || left->minor == right->minor);
-}
-
-/** Return whether one wildcard selector strictly contains another. */
-static bool broader_device(const struct cgroup_device_rule *left,
-                           const struct cgroup_device_rule *right) {
-  bool covers_major =
-      !left->major_set || (right->major_set && left->major == right->major);
-  bool covers_minor =
-      !left->minor_set || (right->minor_set && left->minor == right->minor);
-
-  return left->type == right->type && covers_major && covers_minor &&
-         !same_device(left, right);
-}
-
-/** Find an exception for the exact device selector. */
-static size_t find_rule(const struct compiled_device_policy *policy,
-                        const struct cgroup_device_rule *rule) {
-  size_t index;
-
-  for (index = 0; index < policy->rule_count; index++) {
-    if (same_device(&policy->rules[index], rule))
-      return index;
-  }
-  return policy->rule_count;
-}
-
-/** Add permissions to one exception, merging an existing selector. */
-static bool add_rule(struct compiled_device_policy *policy,
-                     const struct cgroup_device_rule *rule) {
-  size_t index = find_rule(policy, rule);
-
-  if (index == policy->rule_count) {
-    if (policy->rule_count == CGROUP_DEVICE_RULE_MAX)
-      return false;
-    policy->rules[policy->rule_count] = *rule;
-    /* Every stored rule is an exception to the current default. */
-    policy->rules[policy->rule_count].allow = !policy->default_allow;
-    policy->rule_count++;
-  } else {
-    policy->rules[index].access |= rule->access;
-  }
-  return true;
-}
-
-/** Remove permissions from an exception without opening wildcard holes. */
-static bool remove_rule(struct compiled_device_policy *policy,
-                        const struct cgroup_device_rule *rule) {
-  size_t index;
-
-  /*
-   * Refuse to remove a specific device from a broader wildcard exception.
-   * This preserves cgroup-v1 behavior instead of silently weakening a rule.
-   */
-  for (index = 0; index < policy->rule_count; index++) {
-    if (broader_device(&policy->rules[index], rule) &&
-        (policy->rules[index].access & rule->access) != 0)
-      return false;
-  }
-  index = find_rule(policy, rule);
-  if (index == policy->rule_count)
-    return true;
-  policy->rules[index].access &= ~rule->access;
-  if (policy->rules[index].access == 0) {
-    policy->rule_count--;
-    policy->rules[index] = policy->rules[policy->rule_count];
-  }
-  return true;
-}
-
-/** Reduce ordered OCI updates into a bounded default-plus-exceptions policy. */
-static bool compile_policy(const struct cgroup_device_policy *source,
-                           struct compiled_device_policy *result) {
-  size_t index;
-
-  memset(result, 0, sizeof(*result));
-  for (index = 0; index < source->rule_count; index++) {
-    const struct cgroup_device_rule *rule = &source->rules[index];
-    bool adds_exception;
-
-    /* An all-devices entry resets both the default and earlier exceptions. */
-    if (rule->type == CGROUP_DEVICE_ALL) {
-      result->default_allow = rule->allow;
-      result->rule_count = 0;
-      continue;
-    }
-    /* A decision unlike the default is stored; an equal one removes it. */
-    adds_exception = rule->allow != result->default_allow;
-    if (adds_exception) {
-      if (!add_rule(result, rule))
-        return false;
-    } else if (!remove_rule(result, rule)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-/** Compile a reduced device policy into a verifier-safe eBPF program. */
+/** Compile the ordered rules into a verifier-safe eBPF program. */
 static struct device_program
-make_program(const struct compiled_device_policy *policy) {
+make_program(const struct cgroup_device_policy *policy) {
   struct device_program program = {0};
   size_t index;
 
   /* First unpack the kernel request into R2=type, R3=access, R4/R5=IDs. */
   begin_program(&program);
-  /* Matching an exception returns immediately; mismatches continue. */
   for (index = 0; index < policy->rule_count; index++)
     emit_rule(&program, &policy->rules[index]);
-  /* No exception matched, so return the policy's default decision. */
-  finish_program(&program, policy->default_allow);
+  finish_program(&program);
   return program;
 }
 
@@ -338,7 +227,6 @@ enum error_code
 dp_cgroup_set_devices(struct dp_cgroup cgroup,
                       const struct cgroup_resources *resources) {
   struct device_program program;
-  struct compiled_device_policy policy;
   enum error_code error = ERROR_NONE;
   int descriptor;
 
@@ -348,10 +236,7 @@ dp_cgroup_set_devices(struct dp_cgroup cgroup,
     return ERROR_CGROUP_CONFIG;
   if (resources->devices.rule_count == 0)
     return ERROR_NONE;
-  /* Normalize ordered updates before producing any kernel instructions. */
-  if (!compile_policy(&resources->devices, &policy))
-    return ERROR_CGROUP_CONFIG;
-  program = make_program(&policy);
+  program = make_program(&resources->devices);
   if (program.full)
     return ERROR_CGROUP_RESOURCES;
   descriptor = load_program(&program);
