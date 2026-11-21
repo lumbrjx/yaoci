@@ -195,6 +195,16 @@ static enum error_code next_destination_component(
   return ERROR_NONE;
 }
 
+enum error_code dp_check_kernel_support(void) {
+  /* Invalid arguments: a kernel that has the call fails with EBADF/EFAULT. */
+  if (syscall(SYS_openat2, -1, "", NULL, 0) == -1 && errno == ENOSYS)
+    return ERROR_KERNEL_UNSUPPORTED;
+  if (syscall(SYS_mount_setattr, -1, "", 0, NULL, 0) == -1 &&
+      errno == ENOSYS)
+    return ERROR_KERNEL_UNSUPPORTED;
+  return ERROR_NONE;
+}
+
 /** Open a path below root, following symlinks only inside that root. */
 static int open_in_root(int root, const char *path, unsigned long flags) {
   struct open_how how = {.flags = flags | O_CLOEXEC,

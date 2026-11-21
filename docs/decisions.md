@@ -82,7 +82,7 @@ Each entry says whether it is an **owner rule** (stated by the owner, binding), 
 
 ## Known limits and open questions
 
-- **Minimum kernel is not decided** (plan Phase 5). The code already depends on `openat2` (5.6), `mount_setattr` (5.12) and pidfds (5.3). Ask the owner before adding a fallback or a stated minimum.
+- **Minimum kernel is Linux 5.12** (owner decision, 2026-11-21), set by `mount_setattr`; `openat2` (5.6) and pidfds (5.3) are older. No fallbacks: an older kernel fails CREATE with `ERROR_KERNEL_UNSUPPORTED` (`dp_check_kernel_support`). The failing branch is untested until failure injection exists. Add a note to the user docs (plan Phase 6).
 - **User namespaces and rootless mode are not implemented** (`dp_enter_namespaces` returns `ERROR_NAMESPACE_UNSUPPORTED` for them). This blocks user-namespace joins and rootless operation.
 - **Not yet verified under real root or Docker:** the PID-namespace join (the user-namespace test environment cannot switch back, so that part of the test is skipped there), RT and deadline scheduling, `docker run --network container:x`, and `--no-pivot` end to end. Ask the owner to run these when relevant.
 - **`terminate_verified_process` still reaps by PID** after signalling through the handle. Safe for the runtime's own children; waiting with `waitid(P_PIDFD)` would remove the remaining window for non-children.

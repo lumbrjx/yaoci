@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/wait.h>
@@ -628,6 +629,109 @@ static void test_device_policy_enforcement(void) {
   assert(rmdir(directory) == 0);
 }
 
+/** Child body for the PID-limit test: count how many forks the kernel allows. */
+static int fork_until_refused(void) {
+  pid_t children[8];
+  int count = 0;
+  int index;
+
+  while (count < 8) {
+    pid_t child = fork();
+
+    if (child < 0)
+      break;
+    if (child == 0) {
+      pause();
+      _exit(0);
+    }
+    children[count++] = child;
+  }
+  for (index = 0; index < count; index++) {
+    assert(kill(children[index], SIGKILL) == 0);
+    assert(waitpid(children[index], NULL, 0) == children[index]);
+  }
+  return count;
+}
+
+/** Child body for the memory test: touch the number of MiB the test asks for. */
+static int touch_memory(unsigned megabytes) {
+  size_t size = (size_t)megabytes << 20;
+  char *memory = mmap(NULL, size, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  size_t offset;
+
+  if (memory == MAP_FAILED)
+    return 99;
+  for (offset = 0; offset < size; offset += 4096)
+    memory[offset] = 1;
+  return 0;
+}
+
+/** Run a body in a fresh real cgroup with limits applied; return wait status. */
+static int run_limited(const struct cgroup_resources *resources,
+                       unsigned megabytes) {
+  char path[64];
+  struct dp_cgroup cgroup;
+  int gate[2];
+  pid_t child;
+  int status;
+  char byte = 'g';
+
+  assert(snprintf(path, sizeof(path), "yaoci-limittest-%ld", (long)getpid()) > 0);
+  cgroup = dp_cgroup_prepare("/sys/fs/cgroup", path);
+  assert(cgroup.error == ERROR_NONE);
+  if (resources->task_limit_set)
+    assert(dp_cgroup_set_task_limit(cgroup, resources->task_limit) ==
+           ERROR_NONE);
+  if (resources->memory_limit_set)
+    assert(dp_cgroup_set_memory(cgroup, resources) == ERROR_NONE);
+  assert(pipe(gate) == 0);
+  child = fork();
+  assert(child >= 0);
+  if (child == 0) {
+    char wait;
+
+    close(gate[1]);
+    if (read(gate[0], &wait, 1) != 1)
+      _exit(255);
+    _exit(megabytes != 0 ? touch_memory(megabytes) : fork_until_refused());
+  }
+  close(gate[0]);
+  assert(dp_cgroup_join(cgroup, child) == ERROR_NONE);
+  assert(write(gate[1], &byte, 1) == 1);
+  close(gate[1]);
+  assert(waitpid(child, &status, 0) == child);
+  dp_cgroup_close(cgroup);
+  assert(dp_cgroup_remove("/sys/fs/cgroup", path) == ERROR_NONE);
+  return status;
+}
+
+/** Verify the kernel really enforces the PID and memory limits. */
+static void test_resource_limit_enforcement(void) {
+  struct cgroup_resources limits = {0};
+  int status;
+
+  if (geteuid() != 0 || !running_in_initial_user_namespace())
+    return;
+
+  /* The limit counts the child itself, so a limit of 3 allows two forks. */
+  limits.task_limit = 3;
+  limits.task_limit_set = true;
+  status = run_limited(&limits, 0);
+  assert(WIFEXITED(status) && WEXITSTATUS(status) == 2);
+
+  /* 32 MiB hard limit, no swap: 8 MiB fits, 128 MiB is OOM-killed. */
+  limits = (struct cgroup_resources){0};
+  limits.memory_limit = 32 << 20;
+  limits.memory_limit_set = true;
+  limits.swap_limit = 0;
+  limits.swap_limit_set = true;
+  status = run_limited(&limits, 8);
+  assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  status = run_limited(&limits, 128);
+  assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+}
+
 void test_cgroup_suite(void) {
   test_filesystem_cgroup_lifecycle();
   test_cgroup_rejects_unsafe_paths();
@@ -636,4 +740,5 @@ void test_cgroup_suite(void) {
   test_cgroup_atomic_kill();
   test_cgroup_tree_cleanup();
   test_device_policy_enforcement();
+  test_resource_limit_enforcement();
 }

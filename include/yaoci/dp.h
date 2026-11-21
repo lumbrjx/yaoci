@@ -543,6 +543,9 @@ struct dp_mount_result dp_apply_mounts(int root,
                                        const struct mount_settings *mounts,
                                        size_t count);
 
+/** Fail with ERROR_KERNEL_UNSUPPORTED when openat2 or mount_setattr is missing. */
+enum error_code dp_check_kernel_support(void);
+
 /** Create the standard character devices required in the mounted rootfs. */
 enum error_code dp_create_standard_devices(int root);
 

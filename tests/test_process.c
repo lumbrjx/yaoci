@@ -1808,6 +1808,8 @@ static void test_standard_device_links(void)
 
 void test_process_suite(void)
 {
+    assert(dp_check_kernel_support() == ERROR_NONE);
+    assert(error_message(ERROR_KERNEL_UNSUPPORTED) != NULL);
     test_process_operations_complete_the_lifecycle();
     test_process_rejects_invalid_systemd_scope();
     test_process_rejects_shared_hostname();

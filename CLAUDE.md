@@ -8,7 +8,7 @@ Read `docs/decisions.md` too: it records the agreed decisions, guardrails and th
 
 ## What this is
 
-yaoci is a C11 OCI runtime meant to be a drop-in `runc` for Docker's containerd shim. It implements `create`, `start`, `state`, `kill`, `delete` against an OCI bundle. Build deps: `libocispec` (pkg-config `ocispec`), `libsystemd`, `libseccomp`. Needs Linux >= 5.12 in practice (`openat2`, `mount_setattr`, pidfds).
+yaoci is a C11 OCI runtime meant to be a drop-in `runc` for Docker's containerd shim. It implements `create`, `start`, `state`, `kill`, `delete` against an OCI bundle. Build deps: `libocispec` (pkg-config `ocispec`), `libsystemd`, `libseccomp`. Needs Linux >= 5.12 (`openat2`, `mount_setattr`, pidfds); an older kernel fails CREATE with `ERROR_KERNEL_UNSUPPORTED`.
 
 ## Commands
 

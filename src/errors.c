@@ -99,6 +99,8 @@ const char *error_message(enum error_code code) {
     return "cannot create terminal";
   case ERROR_TERMINAL_CLOSE:
     return "cannot close terminal";
+  case ERROR_KERNEL_UNSUPPORTED:
+    return "kernel too old: yaoci needs Linux 5.12 or later";
   case ERROR_NAMESPACE_UNSUPPORTED:
     return "requested namespace is not supported yet";
   case ERROR_NAMESPACE_CREATE:

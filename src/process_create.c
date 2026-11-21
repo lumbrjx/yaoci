@@ -15,6 +15,8 @@ static enum error_code validate_request(struct process_request request) {
   if (settings.arguments == NULL || settings.arguments[0] == NULL ||
       settings.directory == NULL || request.rootfs == NULL)
     return ERROR_INVALID_ARGUMENT;
+  if (dp_check_kernel_support())
+    return ERROR_KERNEL_UNSUPPORTED;
   if (settings.user.configured && settings.user.group_count != 0 &&
       settings.user.groups == NULL)
     return ERROR_INVALID_ARGUMENT;
