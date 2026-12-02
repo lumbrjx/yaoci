@@ -2,12 +2,15 @@
 #define _GNU_SOURCE
 #endif
 
+#include <errno.h>
 #include <fcntl.h>
 #include <linux/magic.h>
 #include <linux/nsfs.h>
 #include <sched.h>
 #include <signal.h>
+#include <stdio.h>
 #include <string.h>
+#include <grp.h>
 #include <sys/ioctl.h>
 #include <sys/statfs.h>
 #include <sys/wait.h>
@@ -36,14 +39,20 @@ static int unshare_flags(unsigned namespaces) {
 }
 
 int dp_namespace_clone_flags(unsigned namespaces) {
-  return namespaces & DP_NAMESPACE_PID ? CLONE_NEWPID : 0;
+  int flags = 0;
+
+  /* A PID namespace made with the user namespace is owned by it (proc mounts). */
+  if (namespaces & DP_NAMESPACE_PID)
+    flags |= CLONE_NEWPID;
+  if (namespaces & DP_NAMESPACE_USER)
+    flags |= CLONE_NEWUSER;
+  return flags;
 }
 
 enum error_code dp_enter_namespaces(unsigned namespaces) {
   int flags;
 
-  if (namespaces & DP_NAMESPACE_USER)
-    return ERROR_NAMESPACE_UNSUPPORTED;
+  /* The user namespace was already created by clone(). */
   flags = unshare_flags(namespaces);
   if (flags == 0)
     return ERROR_NONE;
@@ -70,6 +79,8 @@ static int join_flag(unsigned kind) {
     return CLONE_NEWCGROUP;
   case DP_NAMESPACE_PID:
     return CLONE_NEWPID;
+  case DP_NAMESPACE_USER:
+    return CLONE_NEWUSER;
   default:
     return 0;
   }
@@ -110,8 +121,9 @@ enum error_code dp_validate_namespace_joins(const struct namespace_join *joins,
     int flag = join_flag(joins[index].kind);
     int descriptor;
 
+    /* Joined namespaces would be owned outside a user namespace we create. */
     if (flag == 0 || (seen & joins[index].kind) ||
-        (created & joins[index].kind))
+        (created & joins[index].kind) || (created & DP_NAMESPACE_USER))
       return ERROR_NAMESPACE_CONFIG;
     seen |= joins[index].kind;
     descriptor = open_namespace(joins[index].path, flag);
@@ -126,22 +138,30 @@ enum error_code dp_validate_namespace_joins(const struct namespace_join *joins,
 enum error_code dp_join_namespaces(const struct namespace_join *joins,
                                    size_t count) {
   size_t index;
+  int pass;
 
-  for (index = 0; index < count; index++) {
-    int flag = join_flag(joins[index].kind);
-    int descriptor;
-    int joined;
+  /* The user namespace goes first: it grants the rights to join the rest. */
+  for (pass = 0; pass < 2; pass++) {
+    for (index = 0; index < count; index++) {
+      bool is_user = joins[index].kind == DP_NAMESPACE_USER;
+      int flag = join_flag(joins[index].kind);
+      int descriptor;
+      int joined;
 
-    if (flag == 0)
-      return ERROR_NAMESPACE_CONFIG;
-    if (joins[index].kind == DP_NAMESPACE_PID)
-      continue;
-    descriptor = open_namespace(joins[index].path, flag);
-    if (descriptor == -1)
-      return ERROR_NAMESPACE_JOIN;
-    joined = setns(descriptor, flag);
-    if (close(descriptor) == -1 || joined == -1)
-      return ERROR_NAMESPACE_JOIN;
+      if (flag == 0)
+        return ERROR_NAMESPACE_CONFIG;
+      if (joins[index].kind == DP_NAMESPACE_PID || is_user != (pass == 0))
+        continue;
+      descriptor = open_namespace(joins[index].path, flag);
+      if (descriptor == -1)
+        return ERROR_NAMESPACE_JOIN;
+      joined = setns(descriptor, flag);
+      if (close(descriptor) == -1 || joined == -1)
+        return ERROR_NAMESPACE_JOIN;
+      /* Act as the namespace's root so later setup has a mapped identity. */
+      if (is_user && dp_become_namespace_root())
+        return ERROR_NAMESPACE_JOIN;
+    }
   }
   return ERROR_NONE;
 }
@@ -195,4 +215,84 @@ struct dp_pid_result dp_fork_joined(const struct namespace_join *joins,
     return (struct dp_pid_result){-1, ERROR_NAMESPACE_JOIN};
   }
   return result;
+}
+
+/** Format and write one id-map file in a single write, as the kernel requires. */
+static enum error_code write_id_map(pid_t child, const char *file,
+                                    const struct id_mapping *maps,
+                                    size_t count) {
+  char path[64];
+  char text[512];
+  size_t used = 0;
+  struct dp_fd_io written;
+  size_t index;
+  int descriptor;
+  enum error_code error;
+
+  for (index = 0; index < count; index++) {
+    int length = snprintf(text + used, sizeof(text) - used, "%u %u %u\n",
+                          maps[index].container, maps[index].host,
+                          maps[index].size);
+
+    if (length < 0 || (size_t)length >= sizeof(text) - used)
+      return ERROR_NAMESPACE_CONFIG;
+    used += (size_t)length;
+  }
+  if (snprintf(path, sizeof(path), "/proc/%ld/%s", (long)child, file) < 0)
+    return ERROR_NAMESPACE_CREATE;
+  descriptor = open(path, O_WRONLY | O_CLOEXEC);
+  if (descriptor == -1)
+    return ERROR_NAMESPACE_CREATE;
+  written = dp_write(descriptor, text, used);
+  error = written.error || written.size != used ? ERROR_NAMESPACE_CREATE
+                                                : ERROR_NONE;
+  if (close(descriptor) == -1 && !error)
+    error = ERROR_NAMESPACE_CREATE;
+  return error;
+}
+
+enum error_code dp_write_id_maps(pid_t child, const struct id_mapping *uids,
+                                 size_t uid_count,
+                                 const struct id_mapping *gids,
+                                 size_t gid_count) {
+  bool deny_setgroups = geteuid() != 0;
+  enum error_code error;
+
+  if (child <= 0 || uids == NULL || gids == NULL || uid_count == 0 ||
+      gid_count == 0 || uid_count > PROCESS_ID_MAP_MAX ||
+      gid_count > PROCESS_ID_MAP_MAX)
+    return ERROR_INVALID_ARGUMENT;
+  error = write_id_map(child, "uid_map", uids, uid_count);
+  if (!error && deny_setgroups) {
+    char path[64];
+    int descriptor;
+    struct dp_fd_io written;
+
+    if (snprintf(path, sizeof(path), "/proc/%ld/setgroups", (long)child) < 0)
+      return ERROR_NAMESPACE_CREATE;
+    descriptor = open(path, O_WRONLY | O_CLOEXEC);
+    if (descriptor == -1)
+      return ERROR_NAMESPACE_CREATE;
+    written = dp_write(descriptor, "deny", 4);
+    error = written.error || written.size != 4 ? ERROR_NAMESPACE_CREATE
+                                               : ERROR_NONE;
+    if (close(descriptor) == -1 && !error)
+      error = ERROR_NAMESPACE_CREATE;
+  }
+  return error ? error : write_id_map(child, "gid_map", gids, gid_count);
+}
+
+enum error_code dp_become_namespace_root(void) {
+  /* Dropping groups is refused once setgroups was denied; that is fine. */
+  if (setresgid(0, 0, 0) == -1)
+    return ERROR_PROCESS_GID;
+  if (setgroups(0, NULL) == -1 && errno != EPERM)
+    return ERROR_PROCESS_GROUPS;
+  if (setresuid(0, 0, 0) == -1)
+    return ERROR_PROCESS_UID;
+  return ERROR_NONE;
+}
+
+bool dp_unprivileged(void) {
+  return geteuid() != 0;
 }

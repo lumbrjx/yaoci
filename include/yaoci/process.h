@@ -12,6 +12,14 @@
 #define PROCESS_DEVICE_MAX 64
 #define PROCESS_LIMIT_MAX 16
 #define PROCESS_NAMESPACE_JOIN_MAX 8
+#define PROCESS_ID_MAP_MAX 8
+
+/** One OCI UID or GID mapping line: container range onto a host range. */
+struct id_mapping {
+  uint32_t container;
+  uint32_t host;
+  uint32_t size;
+};
 #define PROCESS_SECCOMP_RULE_MAX 128
 #define PROCESS_SECCOMP_ARGUMENT_MAX 6
 #define PROCESS_CGROUP_PATH_MAX 4095
@@ -209,6 +217,8 @@ struct cgroup_resources {
 struct cgroup_settings {
   const char *path;
   enum cgroup_manager manager;
+  /** Rootless: a cgroup that cannot be used is skipped unless limits need it. */
+  bool rootless;
   struct cgroup_resources resources;
 };
 
@@ -318,6 +328,11 @@ struct process_settings {
   struct namespace_join joins[PROCESS_NAMESPACE_JOIN_MAX];
   size_t join_count;
   struct hooks_settings hooks;
+  /** Mappings for the user namespace being created (both required then). */
+  struct id_mapping uid_maps[PROCESS_ID_MAP_MAX];
+  size_t uid_map_count;
+  struct id_mapping gid_maps[PROCESS_ID_MAP_MAX];
+  size_t gid_map_count;
 };
 
 /** Process ID paired with the kernel marker that identifies its lifetime. */
@@ -339,6 +354,8 @@ struct process_request {
   const char *rootfs;
   unsigned preserve_fds;
   bool no_pivot;
+  /** Run without root: a user namespace is mandatory and cgroups optional. */
+  bool rootless;
   /** Container identity reported to lifecycle hooks (may be NULL). */
   const char *id;
   const char *bundle;

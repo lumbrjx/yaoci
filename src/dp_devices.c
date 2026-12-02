@@ -1,9 +1,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <stdio.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
@@ -131,17 +133,56 @@ static bool matching_device(int directory,
          minor(metadata.st_rdev) == device->minor;
 }
 
+/**
+ * A user namespace may not mknod; bind the host's node onto a placeholder
+ * file instead. The mode and owner are the host node's: changing them would
+ * change the host device itself, so callers must not chmod or chown it.
+ */
+static bool bind_host_device(int directory, const char *name,
+                             const char *host_path) {
+  char target[64];
+  int placeholder = openat(directory, name,
+                           O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
+                           0666);
+  int handle;
+  bool bound;
+
+  if (placeholder == -1)
+    return false;
+  close(placeholder);
+  handle = openat(directory, name, O_PATH | O_CLOEXEC | O_NOFOLLOW);
+  if (handle == -1 ||
+      snprintf(target, sizeof(target), "/proc/self/fd/%d", handle) < 0) {
+    if (handle != -1)
+      close(handle);
+    unlinkat(directory, name, 0);
+    return false;
+  }
+  bound = mount(host_path, target, NULL, MS_BIND, NULL) == 0;
+  close(handle);
+  if (!bound)
+    unlinkat(directory, name, 0);
+  return bound;
+}
+
 /** Create or verify one standard device and apply its required metadata. */
 static enum error_code create_device(int directory,
                                      const struct standard_device *device,
                                      bool *created) {
   dev_t number = makedev(device->major, device->minor);
+  char host_path[NAME_MAX + 8];
 
   *created = false;
-  if (mknodat(directory, device->name, S_IFCHR | 0666, number) == 0)
+  if (mknodat(directory, device->name, S_IFCHR | 0666, number) == 0) {
     *created = true;
-  else if (errno != EEXIST || !matching_device(directory, device))
+  } else if (errno == EPERM &&
+             snprintf(host_path, sizeof(host_path), "/dev/%s", device->name) > 0 &&
+             bind_host_device(directory, device->name, host_path)) {
+    *created = true;
+    return ERROR_NONE;
+  } else if (errno != EEXIST || !matching_device(directory, device)) {
     return ERROR_DEVICE_CREATE;
+  }
   if (fchmodat(directory, device->name, 0666, 0) == -1 ||
       fchownat(directory, device->name, 0, 0, AT_SYMLINK_NOFOLLOW) == -1) {
     if (*created)
@@ -296,16 +337,24 @@ static enum error_code create_configured_device(
                      : makedev(device->major, device->minor);
   enum error_code error = target.error;
 
+  bool bound = false;
+
   *created = false;
   if (error)
     return error;
   if (mknodat(target.parent, target.name,
-              device_mode(device->type) | device->mode, number) == 0)
+              device_mode(device->type) | device->mode, number) == 0) {
     *created = true;
-  else if (errno != EEXIST || !matching_configured_device(
-                                   target.parent, target.name, device))
+  } else if (errno == EPERM && device->type != DEVICE_NODE_FIFO &&
+             bind_host_device(target.parent, target.name, device->path)) {
+    /* shortcut: the host node's mode and owner are kept, not the config's. */
+    *created = true;
+    bound = true;
+  } else if (errno != EEXIST || !matching_configured_device(
+                                    target.parent, target.name, device)) {
     error = ERROR_DEVICE_CREATE;
-  if (!error &&
+  }
+  if (!error && !bound &&
       (fchmodat(target.parent, target.name, device->mode, 0) == -1 ||
        fchownat(target.parent, target.name, device->uid, device->gid,
                 AT_SYMLINK_NOFOLLOW) == -1))

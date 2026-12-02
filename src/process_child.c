@@ -73,14 +73,10 @@ static enum error_code apply_process_settings(
   return dp_set_capabilities(&settings.capabilities);
 }
 
-/**
- * Pause for the parent's runtime hooks, learn the host PID, then run the
- * createContainer hooks inside this child's namespaces.
- */
-static enum error_code pause_for_runtime_hooks(
-    const struct process_request *request, struct creation_files files,
-    int64_t *pid) {
-  struct dp_child_report paused = {.paused = true};
+/** Tell the parent why this child waits, then learn the host PID from it. */
+static enum error_code pause_for_parent(struct creation_files files,
+                                        enum dp_pause stage, int64_t *pid) {
+  struct dp_child_report paused = {.pause = stage};
   struct dp_fd_io transferred = dp_write(files.errors[1], &paused,
                                          sizeof(paused));
 
@@ -88,7 +84,21 @@ static enum error_code pause_for_runtime_hooks(
     return ERROR_PROCESS_CREATE;
   transferred = dp_read(files.hook_gate[0], pid, sizeof(*pid));
   if (transferred.error || transferred.size != sizeof(*pid))
-    return ERROR_HOOK_FAILED;
+    return ERROR_PROCESS_CREATE;
+  return ERROR_NONE;
+}
+
+/**
+ * Pause for the parent's runtime hooks, then run the createContainer hooks
+ * inside this child's namespaces.
+ */
+static enum error_code pause_for_runtime_hooks(
+    const struct process_request *request, struct creation_files files,
+    int64_t *pid) {
+  enum error_code error = pause_for_parent(files, DP_PAUSE_HOOKS, pid);
+
+  if (error)
+    return error;
   dp_close(files.hook_gate[0]);
   return run_hook_list(&request->settings.hooks.stages[HOOK_CREATE_CONTAINER],
                        request->id, request->bundle, "creating", *pid);
@@ -124,7 +134,15 @@ void run_process_child(struct process_request request,
 
   dp_close(files.terminal_master);
   dp_close(files.hook_gate[1]);
-  error = dp_join_namespaces(settings.joins, settings.join_count);
+  /* The parent writes our ID maps once the user namespace exists. */
+  error = ERROR_NONE;
+  if (settings.namespaces & DP_NAMESPACE_USER) {
+    error = pause_for_parent(files, DP_PAUSE_USER_MAPS, &host_pid);
+    if (!error)
+      error = dp_become_namespace_root();
+  }
+  if (!error)
+    error = dp_join_namespaces(settings.joins, settings.join_count);
   if (!error)
     error = dp_enter_namespaces(settings.namespaces);
   if (!error)

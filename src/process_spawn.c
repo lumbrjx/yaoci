@@ -23,6 +23,12 @@ static int run_cloned_child(void *argument) {
   run_process_child(child->request, child->files);
 }
 
+/** A new PID or user namespace needs clone(); otherwise a plain fork works. */
+static bool uses_clone(struct process_request request) {
+  return (request.settings.namespaces &
+          (DP_NAMESPACE_PID | DP_NAMESPACE_USER)) != 0;
+}
+
 struct child_handoff spawn_process(struct process_request request,
                                    struct creation_files files, char *stack,
                                    size_t stack_size) {
@@ -30,7 +36,7 @@ struct child_handoff spawn_process(struct process_request request,
   struct clone_child child = {request, files};
   struct dp_pid_result created;
 
-  if (request.settings.namespaces & DP_NAMESPACE_PID)
+  if (uses_clone(request))
     created = dp_clone(
         run_cloned_child, &child, stack + stack_size,
         dp_namespace_clone_flags(request.settings.namespaces) | SIGCHLD);
@@ -43,8 +49,7 @@ struct child_handoff spawn_process(struct process_request request,
     handoff.error = ERROR_PROCESS_CREATE;
     return handoff;
   }
-  if (handoff.child == 0 &&
-      !(request.settings.namespaces & DP_NAMESPACE_PID)) {
+  if (handoff.child == 0 && !uses_clone(request)) {
     run_process_child(request, files);
   }
   dp_close(files.rootfs);
@@ -60,12 +65,31 @@ struct child_handoff spawn_process(struct process_request request,
   return handoff;
 }
 
+/** Let a paused child continue by sending it its host PID. */
+static enum error_code release_child(struct child_handoff handoff) {
+  int64_t pid = handoff.child;
+  struct dp_fd_io released = dp_write(handoff.hook_gate, &pid, sizeof(pid));
+
+  return released.error || released.size != sizeof(pid) ? ERROR_PROCESS_CREATE
+                                                         : ERROR_NONE;
+}
+
+/** Write the paused child's ID maps, then release it. */
+static enum error_code write_child_id_maps(struct process_request request,
+                                           struct child_handoff handoff) {
+  const struct process_settings *settings = &request.settings;
+  enum error_code error = dp_write_id_maps(
+      handoff.child, settings->uid_maps, settings->uid_map_count,
+      settings->gid_maps, settings->gid_map_count);
+
+  return error ? error : release_child(handoff);
+}
+
 /** Run the parent-side hooks while the child waits, then release it. */
 static enum error_code run_runtime_hooks(struct process_request request,
                                          struct child_handoff handoff) {
   const struct hooks_settings *hooks = &request.settings.hooks;
   int64_t pid = handoff.child;
-  struct dp_fd_io released;
   enum error_code error =
       run_hook_list(&hooks->stages[HOOK_PRESTART], request.id, request.bundle,
                     "creating", pid);
@@ -73,11 +97,7 @@ static enum error_code run_runtime_hooks(struct process_request request,
   if (!error)
     error = run_hook_list(&hooks->stages[HOOK_CREATE_RUNTIME], request.id,
                           request.bundle, "creating", pid);
-  if (error)
-    return error;
-  released = dp_write(handoff.hook_gate, &pid, sizeof(pid));
-  return released.error || released.size != sizeof(pid) ? ERROR_PROCESS_CREATE
-                                                         : ERROR_NONE;
+  return error ? error : release_child(handoff);
 }
 
 struct process_result confirm_process(struct process_request request,
@@ -89,9 +109,12 @@ struct process_result confirm_process(struct process_request request,
   struct process_observation observed;
 
   reported = dp_wait_child_ready(handoff.error_channel, 5000U);
-  if (!reported.error && reported.paused) {
-    reported.error = run_runtime_hooks(request, handoff);
-    /* The child now runs its own createContainer hooks before reporting. */
+  /* A child may pause for ID maps and then again for runtime hooks. */
+  while (!reported.error && reported.pause != DP_PAUSE_NONE) {
+    reported.error = reported.pause == DP_PAUSE_USER_MAPS
+                         ? write_child_id_maps(request, handoff)
+                         : run_runtime_hooks(request, handoff);
+    /* The child may then run its own createContainer hooks before reporting. */
     if (!reported.error)
       reported = dp_wait_child_ready(
           handoff.error_channel,

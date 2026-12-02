@@ -17,6 +17,7 @@ struct io_priority_settings;
 struct namespace_join;
 struct device_settings;
 struct hook_settings;
+struct id_mapping;
 struct process_limit;
 struct process_capabilities;
 struct seccomp_settings;
@@ -60,12 +61,21 @@ struct dp_fd_io {
   enum error_code error;
 };
 
+/** Why a child stops and waits for the parent during CREATE. */
+enum dp_pause {
+  DP_PAUSE_NONE,
+  /** The new user namespace exists; the parent must write its ID maps. */
+  DP_PAUSE_USER_MAPS,
+  /** The parent must run the prestart and createRuntime hooks. */
+  DP_PAUSE_HOOKS,
+};
+
 /** Error or readiness record transferred from a process child. */
 struct dp_child_report {
   enum error_code error;
   struct error_detail detail;
-  /** The child waits for the parent to run runtime hooks before continuing. */
-  bool paused;
+  /** Non-zero: the child waits for the parent (see enum dp_pause). */
+  unsigned pause;
 };
 
 /** Parser-ready stream opened from a validated bundle configuration. */
@@ -509,6 +519,21 @@ enum error_code dp_execute(char **arguments, char **environment,
 /** Report a child setup error and terminate without inherited cleanup. */
 _Noreturn void dp_abort_child(int error_descriptor,
                               struct dp_child_report report);
+
+/**
+ * Write the uid_map and gid_map of a child that has just created its user
+ * namespace. An unprivileged caller must deny setgroups first, so it does.
+ */
+enum error_code dp_write_id_maps(pid_t child, const struct id_mapping *uids,
+                                 size_t uid_count,
+                                 const struct id_mapping *gids,
+                                 size_t gid_count);
+
+/** Whether this process lacks root, so rootless behavior applies by default. */
+bool dp_unprivileged(void);
+
+/** Become uid/gid 0 of the current user namespace once its maps exist. */
+enum error_code dp_become_namespace_root(void);
 
 /** Enter non-PID namespaces requested by a process. */
 enum error_code dp_enter_namespaces(unsigned namespaces);

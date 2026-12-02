@@ -37,12 +37,6 @@ static int parse_global_option(int argc, char *argv[], int *index,
     *error = "--debug is not supported yet";
     return -1;
   }
-  if (strncmp(argument, "--rootless", sizeof("--rootless") - 1) == 0 &&
-      (argument[sizeof("--rootless") - 1] == '\0' ||
-       argument[sizeof("--rootless") - 1] == '=')) {
-    *error = "--rootless is not supported yet";
-    return -1;
-  }
   if (strcmp(argument, "--systemd-cgroup") == 0) {
     options->systemd_cgroup = true;
     *index += 1;
@@ -57,6 +51,16 @@ static int parse_global_option(int argc, char *argv[], int *index,
   if (!parsed)
     parsed = parse_value(argc, argv, index, "--yaoci-debug-log",
                          &options->debug_log_path, error);
+  if (!parsed) {
+    parsed = parse_value(argc, argv, index, "--rootless", &options->rootless,
+                         error);
+    if (parsed > 0 && strcmp(options->rootless, "true") != 0 &&
+        strcmp(options->rootless, "false") != 0 &&
+        strcmp(options->rootless, "auto") != 0) {
+      *error = "--rootless must be true, false or auto";
+      return -1;
+    }
+  }
   if (parsed)
     return parsed < 0 ? -1 : 0;
   *error = "unknown global option";

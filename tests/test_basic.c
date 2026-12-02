@@ -17,6 +17,7 @@
 
 #include "logging.h"
 #include "output.h"
+#include "cmd_support.h"
 #include "parse.h"
 #include "yaoci/dp.h"
 #include "state.h"
@@ -193,6 +194,7 @@ static void test_unsupported_options(void)
     const char *error = NULL;
     char *rootless[] = {"yaoci", "--rootless", "true", "create", "id"};
     char *rootless_equals[] = {"yaoci", "--rootless=true", "create", "id"};
+    char *rootless_bad[] = {"yaoci", "--rootless=maybe", "create", "id"};
     char *debug[] = {"yaoci", "--debug", "create", "id"};
     char *no_pivot[] = {"yaoci", "create", "--no-pivot", "id"};
     char *no_keyring[] = {"yaoci", "create", "--no-new-keyring", "id"};
@@ -201,10 +203,16 @@ static void test_unsupported_options(void)
     char *unknown_kill[] = {"yaoci", "kill", "--unknown", "id", "9"};
     char *unknown_delete[] = {"yaoci", "delete", "--unknown", "id"};
 
-    assert(parse_command_line(5, rootless, &request, &error) == -1);
-    assert(strcmp(error, "--rootless is not supported yet") == 0);
-    assert(parse_command_line(4, rootless_equals, &request, &error) == -1);
-    assert(strcmp(error, "--rootless is not supported yet") == 0);
+    /* --rootless takes true, false or auto, separated or with "=". */
+    assert(parse_command_line(5, rootless, &request, &error) == 0);
+    assert(strcmp(request.global.rootless, "true") == 0);
+    assert(parse_command_line(4, rootless_equals, &request, &error) == 0);
+    assert(strcmp(request.global.rootless, "true") == 0);
+    assert(rootless_enabled(&request.global) == true);
+    request.global.rootless = "false";
+    assert(rootless_enabled(&request.global) == false);
+    assert(parse_command_line(4, rootless_bad, &request, &error) == -1);
+    assert(strcmp(error, "--rootless must be true, false or auto") == 0);
     assert(parse_command_line(4, debug, &request, &error) == -1);
     assert(strcmp(error, "--debug is not supported yet") == 0);
     assert(parse_command_line(4, no_pivot, &request, &error) == 0);
@@ -436,6 +444,86 @@ static void test_namespace_join_config(void)
     /* The same kind listed twice is ambiguous and refused. */
     linux_config.namespaces = twice;
     assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    config->linux = original_linux;
+    free_config(config);
+}
+
+/** User namespaces need valid, root-mapping, non-overlapping ID maps. */
+static void test_user_namespace_config(void)
+{
+    oci_config *config = NULL;
+    runtime_spec_schema_defs_linux_namespace_reference user_ns = {
+        .type = "user"};
+    runtime_spec_schema_defs_linux_namespace_reference mnt = {.type = "mount"};
+    runtime_spec_schema_defs_linux_namespace_reference *with_user[] = {&user_ns};
+    runtime_spec_schema_defs_linux_namespace_reference *without_user[] = {&mnt};
+    runtime_spec_schema_defs_id_mapping root_map = {
+        .container_id = 0, .host_id = 100000, .size = 65536};
+    runtime_spec_schema_defs_id_mapping offset_map = {
+        .container_id = 1, .host_id = 200000, .size = 5};
+    runtime_spec_schema_defs_id_mapping overlap_map = {
+        .container_id = 100, .host_id = 300000, .size = 5};
+    runtime_spec_schema_defs_id_mapping huge_map = {
+        .container_id = 0, .host_id = 0xFFFFFFF0u, .size = 100};
+    runtime_spec_schema_defs_id_mapping *good[] = {&root_map};
+    runtime_spec_schema_defs_id_mapping *no_root[] = {&offset_map};
+    runtime_spec_schema_defs_id_mapping *overlapping[] = {&root_map,
+                                                          &overlap_map};
+    runtime_spec_schema_defs_id_mapping *overflowing[] = {&huge_map};
+    runtime_spec_schema_config_linux linux_config = {
+        .namespaces = with_user, .namespaces_len = 1,
+        .uid_mappings = good, .uid_mappings_len = 1,
+        .gid_mappings = good, .gid_mappings_len = 1};
+    runtime_spec_schema_config_linux *original_linux;
+    runtime_spec_schema_config_schema_process_user user = {0};
+    runtime_spec_schema_config_schema_process_user *original_user;
+    struct process_settings settings;
+
+    assert(load_config("tests/fixtures", &config) == ERROR_NONE);
+    original_linux = config->linux;
+    original_user = config->process->user;
+    config->linux = &linux_config;
+    assert(validate_config(config) == ERROR_NONE);
+    settings = config_process(config);
+    assert(settings.namespaces == DP_NAMESPACE_USER);
+    assert(settings.uid_map_count == 1 && settings.gid_map_count == 1);
+    assert(settings.uid_maps[0].container == 0);
+    assert(settings.uid_maps[0].host == 100000);
+    assert(settings.gid_maps[0].size == 65536);
+
+    /* The process identity must be mapped, including supplementary groups. */
+    config->process->user = &user;
+    user.uid = 1000;
+    user.gid = 1000;
+    assert(validate_config(config) == ERROR_NONE);
+    user.uid = 70000;
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    user.uid = 1000;
+    user.gid = 70000;
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    config->process->user = original_user;
+
+    /* Mappings must map root, not overlap, and fit in 32 bits. */
+    linux_config.uid_mappings = no_root;
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    linux_config.uid_mappings = overlapping;
+    linux_config.uid_mappings_len = 2;
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    linux_config.uid_mappings = overflowing;
+    linux_config.uid_mappings_len = 1;
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    linux_config.uid_mappings = good;
+    assert(validate_config(config) == ERROR_NONE);
+
+    /* A user namespace needs both maps, and maps need a user namespace. */
+    linux_config.gid_mappings_len = 0;
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    linux_config.gid_mappings_len = 1;
+    linux_config.namespaces = without_user;
+    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    linux_config.uid_mappings_len = 0;
+    linux_config.gid_mappings_len = 0;
+    assert(validate_config(config) == ERROR_NONE);
     config->linux = original_linux;
     free_config(config);
 }
@@ -1760,6 +1848,7 @@ void test_basic_suite(void)
     test_scheduling_validation();
     test_namespace_join_validation();
     test_namespace_join_config();
+    test_user_namespace_config();
     test_sysctl_validation();
     test_unsupported_config_settings();
     test_hostname_config();

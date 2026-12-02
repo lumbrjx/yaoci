@@ -50,7 +50,11 @@ Each entry says whether it is an **owner rule** (stated by the owner, binding), 
 
 ### Namespaces
 - `settings.namespaces` means **created**; `settings.joins` means **joined**. A kind is never both, duplicates are refused, and at most 8 are accepted.
-- **Joinable today:** network, IPC, UTS, cgroup, PID. **Still rejected:** mount, user, time.
+- **Joinable today:** network, IPC, UTS, cgroup, PID, user. **Still rejected:** mount, time.
+- **User namespaces** are created together with the PID namespace in one `clone()` (so `proc` mounts work), the child pauses until the parent writes `uid_map`/`gid_map`, then becomes uid/gid 0 of the new namespace (`dp_become_namespace_root`). Maps are required exactly when a user namespace is created, must map container ID 0 and the process's identities, must not overlap, and are capped at 8 lines. An unprivileged parent writes `deny` to `setgroups` first.
+- **A created user namespace refuses joined namespaces** (they would belong to another user namespace). A joined user namespace is entered first, and the child then acts as its root.
+- **Devices in a user namespace** cannot be `mknod`ed, so the host node is bind-mounted over a placeholder; its mode and owner are the host's, never changed.
+- **`--rootless=true|false|auto`**: auto means rootless when not root. Rootless requires a user namespace. A cgroup that cannot be created is skipped only when no resource limit or device rule needs it; otherwise CREATE fails. Multi-ID mappings for an unprivileged user (`newuidmap`/`newgidmap`) are not implemented: the kernel only allows one line mapping the caller's own ID.
 - A joined namespace is verified by its **descriptor** (nsfs magic and `NS_GET_NSTYPE`), not by its path.
 - PID is joined in the **parent just before the fork**, then the parent's PID namespace for children is restored. **If the restore fails, the child is killed and CREATE fails.** Do not weaken this to a warning.
 - Rules that depend on owning a namespace (hostname needs a created UTS namespace; `net.*` sysctls need a created network namespace; IPC keys need a created IPC namespace) are deliberate: they stop a container from changing a namespace it shares with something else.
@@ -90,7 +94,7 @@ Each entry says whether it is an **owner rule** (stated by the owner, binding), 
 ## Known limits and open questions
 
 - **Minimum kernel is Linux 5.12** (owner decision, 2026-11-21), set by `mount_setattr`; `openat2` (5.6) and pidfds (5.3) are older. No fallbacks: an older kernel fails CREATE with `ERROR_KERNEL_UNSUPPORTED` (`dp_check_kernel_support`). The failing branch is untested until failure injection exists. Add a note to the user docs (plan Phase 6).
-- **User namespaces and rootless mode are not implemented** (`dp_enter_namespaces` returns `ERROR_NAMESPACE_UNSUPPORTED` for them). This blocks user-namespace joins and rootless operation.
+- **User namespaces and rootless mode are implemented but verified only nested and unprivileged**: the real-root mapping `0 -> 100000` (which is what exercises `dp_become_namespace_root`), Docker rootless and `--userns-remap` have not been run.
 - **Not yet verified under real root or Docker:** the PID-namespace join (the user-namespace test environment cannot switch back, so that part of the test is skipped there), RT and deadline scheduling, `docker run --network container:x`, and `--no-pivot` end to end. Ask the owner to run these when relevant.
 - **`terminate_verified_process` still reaps by PID** after signalling through the handle. Safe for the runtime's own children; waiting with `waitid(P_PIDFD)` would remove the remaining window for non-children.
 - **`clang-format` and gcc's sanitizer runtimes are not installed.** Use clang for ASan/UBSan.

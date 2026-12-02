@@ -58,7 +58,9 @@ static void test_commands_complete_the_container_lifecycle(void)
     if (geteuid() != 0) {
         assert(cmd_create(&global, &create) == 125);
         assert(access(pid_path, F_OK) == -1 && errno == ENOENT);
-        assert(rmdir(debug_path) == 0);
+        /* The capture path lives on this stack; stop using it before returning. */
+    assert(configure_debug_capture(NULL, 0, NULL) == ERROR_NONE);
+    assert(rmdir(debug_path) == 0);
         assert(rmdir(temporary_root) == 0);
         return;
     }
@@ -132,6 +134,8 @@ static void test_commands_complete_the_container_lifecycle(void)
     assert(cmd_create(&global, &create) == 125);
     assert(access(pid_path, F_OK) == -1 && errno == ENOENT);
     assert(unlink(invalid_root) == 0);
+    /* The capture path lives on this stack; stop using it before returning. */
+    assert(configure_debug_capture(NULL, 0, NULL) == ERROR_NONE);
     assert(rmdir(debug_path) == 0);
     assert(rmdir(temporary_root) == 0);
 }

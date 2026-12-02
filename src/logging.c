@@ -212,8 +212,11 @@ enum error_code configure_debug_capture(const char *path, int argc,
   enum error_code error;
   int index;
 
-  if (path == NULL || path[0] == '\0')
+  /* No path means no capture; this also drops a path that is going away. */
+  if (path == NULL || path[0] == '\0') {
+    debug_capture_path = NULL;
     return ERROR_NONE;
+  }
   if (!valid_arguments(argc, argv))
     return ERROR_INVALID_ARGUMENT;
   error = dp_append_text(path, &heading, 1);

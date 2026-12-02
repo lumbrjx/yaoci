@@ -36,6 +36,20 @@ static enum error_code validate_request(struct process_request request) {
     return ERROR_PROCESS_CAPABILITIES_CONFIG;
   if (dp_validate_seccomp(&settings.seccomp))
     return ERROR_SECCOMP_CONFIG;
+  /* ID maps belong to a user namespace being created, and it needs both. */
+  if (((settings.namespaces & DP_NAMESPACE_USER) != 0) !=
+          (settings.uid_map_count != 0) ||
+      (settings.uid_map_count != 0) != (settings.gid_map_count != 0))
+    return ERROR_NAMESPACE_CONFIG;
+  if (request.rootless && !(settings.namespaces & DP_NAMESPACE_USER)) {
+    bool joins_user = false;
+    size_t index;
+
+    for (index = 0; index < settings.join_count; index++)
+      joins_user = joins_user || settings.joins[index].kind == DP_NAMESPACE_USER;
+    if (!joins_user)
+      return ERROR_NAMESPACE_CONFIG;
+  }
   if (dp_validate_namespace_joins(settings.joins, settings.join_count,
                                   settings.namespaces))
     return ERROR_NAMESPACE_CONFIG;
@@ -110,7 +124,9 @@ struct process_result create_process(struct process_request request) {
     return result;
   }
   files = open_creation_files(request.rootfs, request.settings.terminal,
-                              hooks_need_handoff(&request.settings.hooks));
+                              hooks_need_handoff(&request.settings.hooks) ||
+                                  (request.settings.namespaces &
+                                   DP_NAMESPACE_USER) != 0);
   if (files.error) {
     discard_cgroup(&cgroup);
     return (struct process_result){.terminal_master = -1,

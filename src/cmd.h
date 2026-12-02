@@ -20,6 +20,8 @@ struct global_options {
   const char *log_format;
   const char *debug_log_path;
   bool systemd_cgroup;
+  /** "true", "false" or "auto"/NULL (rootless when not running as root). */
+  const char *rootless;
 };
 
 struct create_options {

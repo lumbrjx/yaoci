@@ -136,27 +136,33 @@ static void discard_prepared_cgroup(struct cgroup_handle *handle) {
   handle->identity.owned = false;
 }
 
+/** Return whether any resource limit or device rule is configured. */
+static bool resources_configured(const struct cgroup_resources *resources) {
+  return resources->task_limit_set || resources->memory_limit_set ||
+         resources->memory_reservation_set || resources->swap_limit_set ||
+         resources->cpu_weight_set || resources->cpu_quota_set ||
+         resources->cpu_period_set || resources->cpu_burst_set ||
+         resources->cpu_idle_set || resources->allowed_cpus != NULL ||
+         resources->allowed_memory_nodes != NULL || resources->io.weight_set ||
+         resources->io.device_count != 0 || resources->devices.rule_count != 0;
+}
+
+/** Run without a cgroup: nothing is owned and later steps become no-ops. */
+static void skip_cgroup(struct cgroup_handle *handle) {
+  memset(handle->identity.path, 0, sizeof(handle->identity.path));
+  memset(handle->identity.unit, 0, sizeof(handle->identity.unit));
+  handle->identity.owned = false;
+  handle->storage.directory = -1;
+  handle->error = ERROR_NONE;
+}
+
 struct cgroup_handle prepare_cgroup(struct cgroup_settings settings) {
   struct cgroup_handle handle = {
       .resources = settings.resources, .storage = {.directory = -1}};
 
   handle.identity.manager = settings.manager;
   if (!valid_resources(settings.resources) ||
-      (settings.path == NULL &&
-       (settings.resources.task_limit_set ||
-        settings.resources.memory_limit_set ||
-        settings.resources.memory_reservation_set ||
-        settings.resources.swap_limit_set ||
-        settings.resources.cpu_weight_set ||
-        settings.resources.cpu_quota_set ||
-        settings.resources.cpu_period_set ||
-        settings.resources.cpu_burst_set ||
-        settings.resources.cpu_idle_set ||
-        settings.resources.allowed_cpus != NULL ||
-        settings.resources.allowed_memory_nodes != NULL ||
-        settings.resources.io.weight_set ||
-        settings.resources.io.device_count != 0 ||
-        settings.resources.devices.rule_count != 0))) {
+      (settings.path == NULL && resources_configured(&settings.resources))) {
     handle.error = ERROR_CGROUP_CONFIG;
     return handle;
   }
@@ -164,6 +170,10 @@ struct cgroup_handle prepare_cgroup(struct cgroup_settings settings) {
     return handle;
   if (settings.manager == CGROUP_MANAGER_SYSTEMD) {
     handle.error = set_systemd_identity(&handle, settings.path);
+    /* A scope needs the system bus, which a rootless runtime cannot use. */
+    if (!handle.error && settings.rootless &&
+        !resources_configured(&settings.resources))
+      skip_cgroup(&handle);
     return handle;
   }
   handle.error = set_cgroup_path(&handle.identity, settings.path);
@@ -171,6 +181,12 @@ struct cgroup_handle prepare_cgroup(struct cgroup_settings settings) {
     return handle;
   handle.storage = dp_cgroup_prepare(CGROUP_ROOT, handle.identity.path);
   handle.error = handle.storage.error;
+  /* Without delegation a rootless user cannot make one; limits would be lost. */
+  if (handle.error && settings.rootless &&
+      !resources_configured(&settings.resources)) {
+    skip_cgroup(&handle);
+    return handle;
+  }
   handle.identity.owned = handle.storage.created;
   if (!handle.error)
     handle.error = apply_resources(&handle);

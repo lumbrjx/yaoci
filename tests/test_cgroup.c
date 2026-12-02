@@ -732,6 +732,29 @@ static void test_resource_limit_enforcement(void) {
   assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
 }
 
+/** Rootless runs skip a cgroup they cannot create, unless limits need one. */
+static void test_rootless_cgroup_is_optional(void) {
+  struct cgroup_settings settings = {.path = "yaoci-rootless-test",
+                                     .manager = CGROUP_MANAGER_FILESYSTEM};
+  struct cgroup_handle handle;
+
+  /* As root the cgroup can really be made, so only an ordinary user tests this. */
+  if (geteuid() == 0)
+    return;
+  handle = prepare_cgroup(settings);
+  assert(handle.error != ERROR_NONE);
+  settings.rootless = true;
+  handle = prepare_cgroup(settings);
+  assert(handle.error == ERROR_NONE);
+  assert(!handle.identity.owned && handle.identity.path[0] == '\0');
+  assert(join_cgroup(&handle, getpid()) == ERROR_NONE);
+  /* A memory limit cannot be honored without a cgroup, so it is refused. */
+  settings.resources.memory_limit = 64 << 20;
+  settings.resources.memory_limit_set = true;
+  handle = prepare_cgroup(settings);
+  assert(handle.error != ERROR_NONE);
+}
+
 void test_cgroup_suite(void) {
   test_filesystem_cgroup_lifecycle();
   test_cgroup_rejects_unsafe_paths();
@@ -741,4 +764,5 @@ void test_cgroup_suite(void) {
   test_cgroup_tree_cleanup();
   test_device_policy_enforcement();
   test_resource_limit_enforcement();
+  test_rootless_cgroup_is_optional();
 }

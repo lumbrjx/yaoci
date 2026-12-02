@@ -95,7 +95,7 @@ static enum error_code deliver_process_descriptor(
 static struct process_result create_bundle_process(const char *bundle,
                                                    const char *id,
                                                    unsigned preserve_fds,
-                                                   bool no_pivot,
+                                                   bool no_pivot, bool rootless,
                                                    enum cgroup_manager manager) {
   struct process_result result = {0};
   struct process_request request;
@@ -123,8 +123,10 @@ static struct process_result create_bundle_process(const char *bundle,
                                        .rootfs = rootfs,
                                        .preserve_fds = preserve_fds,
                                        .no_pivot = no_pivot,
+                                       .rootless = rootless,
                                        .id = id,
                                        .bundle = bundle};
+    request.cgroup.rootless = rootless;
     result = create_process(request);
   } else {
     result.error = error;
@@ -149,7 +151,7 @@ int cmd_create(const struct global_options *global,
     return fail_command("create", bundle.error);
   created = create_bundle_process(bundle.path, options->container_id,
                                   options->preserve_fds, options->no_pivot,
-                                  manager);
+                                  rootless_enabled(global), manager);
   if (created.error)
     return fail_command_detail("create", created.error, created.detail);
   error = deliver_terminal(&created.terminal_master,

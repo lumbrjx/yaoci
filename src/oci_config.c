@@ -174,7 +174,7 @@ static unsigned namespace_kind(const char *type) {
 static bool joinable_namespace(unsigned kind) {
   return kind == DP_NAMESPACE_NETWORK || kind == DP_NAMESPACE_IPC ||
          kind == DP_NAMESPACE_UTS || kind == DP_NAMESPACE_CGROUP ||
-         kind == DP_NAMESPACE_PID;
+         kind == DP_NAMESPACE_PID || kind == DP_NAMESPACE_USER;
 }
 
 /**
@@ -202,6 +202,97 @@ static bool unsupported_namespaces(const runtime_spec_schema_config_linux *linux
   return false;
 }
 
+/** Return whether the range [start, start + size) fits in 32-bit IDs. */
+static bool id_range_fits(uint32_t start, uint32_t size) {
+  return size != 0 && (uint64_t)start + size <= 0xFFFFFFFFULL;
+}
+
+/** Return whether two ID ranges share any value. */
+static bool id_ranges_overlap(uint32_t first, uint32_t first_size,
+                              uint32_t second, uint32_t second_size) {
+  return (uint64_t)first < (uint64_t)second + second_size &&
+         (uint64_t)second < (uint64_t)first + first_size;
+}
+
+/** Return whether the mappings are bounded, disjoint and map container ID 0. */
+static bool valid_id_maps(runtime_spec_schema_defs_id_mapping *const *maps,
+                          size_t count) {
+  bool maps_root = false;
+  size_t index;
+  size_t other;
+
+  if (count == 0 || count > PROCESS_ID_MAP_MAX || maps == NULL)
+    return false;
+  for (index = 0; index < count; index++) {
+    const runtime_spec_schema_defs_id_mapping *map = maps[index];
+
+    if (map == NULL || !id_range_fits(map->container_id, map->size) ||
+        !id_range_fits(map->host_id, map->size))
+      return false;
+    if (map->container_id == 0)
+      maps_root = true;
+    for (other = 0; other < index; other++) {
+      if (id_ranges_overlap(map->container_id, map->size,
+                            maps[other]->container_id, maps[other]->size) ||
+          id_ranges_overlap(map->host_id, map->size, maps[other]->host_id,
+                            maps[other]->size))
+        return false;
+    }
+  }
+  return maps_root;
+}
+
+/** Return whether one container ID falls inside any mapping. */
+static bool id_is_mapped(runtime_spec_schema_defs_id_mapping *const *maps,
+                         size_t count, uint32_t id) {
+  size_t index;
+
+  for (index = 0; index < count; index++) {
+    if (id >= maps[index]->container_id &&
+        (uint64_t)id < (uint64_t)maps[index]->container_id + maps[index]->size)
+      return true;
+  }
+  return false;
+}
+
+/**
+ * ID mappings belong to exactly one created user namespace, must map root,
+ * and must cover every identity the process will use.
+ */
+static bool unsupported_id_maps(const oci_config *config) {
+  const runtime_spec_schema_config_linux *linux = config->linux;
+  const runtime_spec_schema_config_schema_process_user *user = NULL;
+  bool created = false;
+  size_t index;
+
+  for (index = 0; index < linux->namespaces_len; index++) {
+    const runtime_spec_schema_defs_linux_namespace_reference *entry =
+        linux->namespaces[index];
+
+    if (entry != NULL && namespace_kind(entry->type) == DP_NAMESPACE_USER &&
+        !configured_text(entry->path))
+      created = true;
+  }
+  if (!created)
+    return linux->uid_mappings_len != 0 || linux->gid_mappings_len != 0;
+  if (!valid_id_maps(linux->uid_mappings, linux->uid_mappings_len) ||
+      !valid_id_maps(linux->gid_mappings, linux->gid_mappings_len))
+    return true;
+  if (config->process != NULL)
+    user = config->process->user;
+  if (user == NULL)
+    return false;
+  if (!id_is_mapped(linux->uid_mappings, linux->uid_mappings_len, user->uid) ||
+      !id_is_mapped(linux->gid_mappings, linux->gid_mappings_len, user->gid))
+    return true;
+  for (index = 0; index < user->additional_gids_len; index++) {
+    if (!id_is_mapped(linux->gid_mappings, linux->gid_mappings_len,
+                      user->additional_gids[index]))
+      return true;
+  }
+  return false;
+}
+
 /** Reject recognized Linux settings which would otherwise be silently ignored. */
 static bool unsupported_linux_settings(const oci_config *config) {
   const runtime_spec_schema_config_linux *linux = config->linux;
@@ -209,8 +300,7 @@ static bool unsupported_linux_settings(const oci_config *config) {
   if (linux == NULL)
     return false;
   return (linux->net_devices != NULL && linux->net_devices->len != 0) ||
-         linux->uid_mappings_len != 0 || linux->gid_mappings_len != 0 ||
-         unsupported_namespaces(linux) ||
+         unsupported_namespaces(linux) || unsupported_id_maps(config) ||
          configured_text(linux->rootfs_propagation) ||
          configured_text(linux->mount_label) || linux->intel_rdt != NULL ||
          linux->memory_policy != NULL || linux->personality != NULL ||
@@ -669,6 +759,22 @@ struct process_settings config_process(const oci_config *config) {
       else
         settings.namespaces |= kind;
     }
+    settings.uid_map_count = config->linux->uid_mappings_len;
+    if (settings.uid_map_count > PROCESS_ID_MAP_MAX)
+      settings.uid_map_count = PROCESS_ID_MAP_MAX;
+    for (index = 0; index < settings.uid_map_count; index++)
+      settings.uid_maps[index] = (struct id_mapping){
+          config->linux->uid_mappings[index]->container_id,
+          config->linux->uid_mappings[index]->host_id,
+          config->linux->uid_mappings[index]->size};
+    settings.gid_map_count = config->linux->gid_mappings_len;
+    if (settings.gid_map_count > PROCESS_ID_MAP_MAX)
+      settings.gid_map_count = PROCESS_ID_MAP_MAX;
+    for (index = 0; index < settings.gid_map_count; index++)
+      settings.gid_maps[index] = (struct id_mapping){
+          config->linux->gid_mappings[index]->container_id,
+          config->linux->gid_mappings[index]->host_id,
+          config->linux->gid_mappings[index]->size};
     settings.masked_paths = config->linux->masked_paths;
     settings.masked_path_count = config->linux->masked_paths_len;
     settings.readonly_paths = config->linux->readonly_paths;

@@ -12,6 +12,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/syscall.h>
 #include <sys/statvfs.h>
 #include <sys/vfs.h>
@@ -2004,10 +2005,246 @@ static void test_create_runs_hooks(void)
     assert(rmdir(directory) == 0);
 }
 
+/** Read the first number after a "Uid:" style label in /proc/<pid>/status. */
+static long status_id(long long process, const char *label)
+{
+    char path[64];
+    char text[2048];
+    char *line;
+
+    assert(snprintf(path, sizeof(path), "/proc/%lld/status", process) > 0);
+    assert(read_text(path, text, sizeof(text)) > 0);
+    line = strstr(text, label);
+    assert(line != NULL);
+    return strtol(line + strlen(label), NULL, 10);
+}
+
+/** Create a container in a new user namespace and inspect what the kernel saw. */
+static void check_user_namespace(struct id_mapping map, long expected_host_id)
+{
+    char root[] = "/tmp/yaoci-userns.XXXXXX";
+    char path[PATH_MAX];
+    char text[256];
+    char own_user[64];
+    char child_user[64];
+    char *dev_options[] = {"nosuid", "mode=755", "size=65536"};
+    char *arguments[] = {"/not-started", NULL};
+    struct process_request request = {0};
+    struct process_result created;
+    struct stat metadata;
+    unsigned container;
+    unsigned host;
+    unsigned size;
+    ssize_t length;
+
+    assert(mkdtemp(root) != NULL);
+    /* Container root is host user map.host, which must own its rootfs. */
+    assert(chown(root, map.host, map.host) == 0);
+    request.rootfs = root;
+    request.settings = (struct process_settings){
+        .arguments = arguments,
+        .directory = "/",
+        .mounts = {{.source = "tmpfs",
+                    .destination = "/dev",
+                    .filesystem = "tmpfs",
+                    .options = dev_options,
+                    .option_count = 3}},
+        .mount_count = 1,
+        .namespaces = DP_NAMESPACE_MOUNT | DP_NAMESPACE_USER,
+        .uid_maps = {map},
+        .uid_map_count = 1,
+        .gid_maps = {map},
+        .gid_map_count = 1};
+    created = create_process(request);
+    if (created.error != ERROR_NONE)
+        fprintf(stderr, "user namespace map %u->%u x%u failed: %s (%s %s, errno %d)\n",
+                map.container, map.host, map.size, error_message(created.error),
+                created.detail.operation, created.detail.subject,
+                created.detail.system_errno);
+    assert(created.error == ERROR_NONE);
+
+    /* The kernel holds exactly the table the parent wrote. */
+    assert(snprintf(path, sizeof(path), "/proc/%lld/uid_map",
+                    (long long)created.process.id) > 0);
+    assert(read_text(path, text, sizeof(text)) > 0);
+    assert(sscanf(text, "%u %u %u", &container, &host, &size) == 3);
+    assert(container == map.container && host == map.host && size == map.size);
+    assert(snprintf(path, sizeof(path), "/proc/%lld/gid_map",
+                    (long long)created.process.id) > 0);
+    assert(read_text(path, text, sizeof(text)) > 0);
+    assert(sscanf(text, "%u %u %u", &container, &host, &size) == 3);
+    assert(host == map.host);
+    /* The child is its own user namespace's root, as the host sees it. */
+    assert(snprintf(path, sizeof(path), "/proc/%lld/ns/user",
+                    (long long)created.process.id) > 0);
+    length = readlink(path, child_user, sizeof(child_user) - 1);
+    assert(length > 0);
+    child_user[length] = '\0';
+    length = readlink("/proc/self/ns/user", own_user, sizeof(own_user) - 1);
+    assert(length > 0);
+    own_user[length] = '\0';
+    assert(strcmp(child_user, own_user) != 0);
+    assert(status_id(created.process.id, "Uid:") == expected_host_id);
+    assert(status_id(created.process.id, "Gid:") == expected_host_id);
+    /* mknod is refused here, so /dev/null is the host node bound in. */
+    assert(snprintf(path, sizeof(path), "/proc/%lld/root/dev/null",
+                    (long long)created.process.id) > 0);
+    assert(stat(path, &metadata) == 0 && S_ISCHR(metadata.st_mode));
+    assert(major(metadata.st_rdev) == 1 && minor(metadata.st_rdev) == 3);
+    assert(terminate_process(created.process) == ERROR_NONE);
+
+    assert(snprintf(path, sizeof(path), "%s/dev", root) > 0);
+    assert(rmdir(path) == 0);
+    assert(rmdir(root) == 0);
+}
+
+/** Whether this unprivileged user may create user and mount namespaces. */
+static bool can_create_user_namespace(void)
+{
+    pid_t probe = fork();
+    int status;
+
+    assert(probe >= 0);
+    if (probe == 0)
+        _exit(unshare(CLONE_NEWUSER | CLONE_NEWNS) == 0 ? 0 : 1);
+    assert(waitpid(probe, &status, 0) == probe);
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+/** User namespace creation, ID mapping and its validation rules. */
+static void test_process_creates_user_namespace(void)
+{
+    char *arguments[] = {"/not-started", NULL};
+    struct process_settings settings = {
+        .arguments = arguments, .directory = "/", .namespaces = DP_NAMESPACE_USER};
+    struct process_request request = {.settings = settings, .rootfs = "/"};
+
+    if (geteuid() != 0) {
+        /* Rootless: map container root onto our own unprivileged user. */
+        if (can_create_user_namespace())
+            check_user_namespace((struct id_mapping){0, geteuid(), 1},
+                                 (long)geteuid());
+        return;
+    }
+    /* Container root is our own root, so this works in a nested namespace too. */
+    check_user_namespace((struct id_mapping){0, 0, 1}, 0);
+    if (running_in_initial_user_namespace())
+        check_user_namespace((struct id_mapping){0, 100000, 65536}, 100000);
+
+    /* A user namespace needs both maps, and maps need a user namespace. */
+    assert(create_process(request).error == ERROR_NAMESPACE_CONFIG);
+    request.settings.namespaces = DP_NAMESPACE_MOUNT;
+    request.settings.uid_maps[0] = (struct id_mapping){0, 0, 1};
+    request.settings.uid_map_count = 1;
+    request.settings.gid_maps[0] = (struct id_mapping){0, 0, 1};
+    request.settings.gid_map_count = 1;
+    assert(create_process(request).error == ERROR_NAMESPACE_CONFIG);
+    request.settings.namespaces = DP_NAMESPACE_USER;
+    request.settings.gid_map_count = 0;
+    assert(create_process(request).error == ERROR_NAMESPACE_CONFIG);
+    /* Joined namespaces would belong to the wrong user namespace. */
+    request.settings.gid_map_count = 1;
+    request.settings.joins[0] = (struct namespace_join){
+        DP_NAMESPACE_NETWORK, "/proc/self/ns/net"};
+    request.settings.join_count = 1;
+    assert(create_process(request).error == ERROR_NAMESPACE_CONFIG);
+}
+
+/** Write one text value to a proc file; used by a helper process. */
+static void write_proc_text(const char *path, const char *text)
+{
+    int descriptor = open(path, O_WRONLY);
+
+    if (descriptor < 0 || write(descriptor, text, strlen(text)) < 0)
+        _exit(3);
+    close(descriptor);
+}
+
+/** A container may join a user namespace that already exists. */
+static void test_process_joins_user_namespace(void)
+{
+    char root[] = "/tmp/yaoci-userjoin.XXXXXX";
+    char path[PATH_MAX];
+    char map[64];
+    char helper_user[64];
+    char child_user[64];
+    char own_user[64];
+    char *arguments[] = {"/not-started", NULL};
+    struct process_request request = {0};
+    struct process_result created;
+    int ready[2];
+    pid_t helper;
+    ssize_t length;
+    char byte;
+
+    if (geteuid() != 0 && !can_create_user_namespace())
+        return;
+    assert(pipe(ready) == 0);
+    helper = fork();
+    assert(helper >= 0);
+    if (helper == 0) {
+        /* Read our IDs first: they read as 65534 once the namespace is new. */
+        unsigned uid = (unsigned)geteuid();
+        unsigned gid = (unsigned)getegid();
+
+        /* Create a namespace that maps its root onto our own identity. */
+        if (unshare(CLONE_NEWUSER) == -1)
+            _exit(2);
+        write_proc_text("/proc/self/setgroups", "deny");
+        snprintf(map, sizeof(map), "0 %u 1\n", uid);
+        write_proc_text("/proc/self/uid_map", map);
+        snprintf(map, sizeof(map), "0 %u 1\n", gid);
+        write_proc_text("/proc/self/gid_map", map);
+        if (write(ready[1], "x", 1) != 1)
+            _exit(4);
+        pause();
+        _exit(0);
+    }
+    /* Drop our copy so a helper that dies early ends the read instead of hanging. */
+    assert(close(ready[1]) == 0);
+    assert(read(ready[0], &byte, 1) == 1);
+    assert(mkdtemp(root) != NULL);
+    assert(snprintf(path, sizeof(path), "/proc/%lld/ns/user",
+                    (long long)helper) > 0);
+    request.rootfs = root;
+    request.settings = (struct process_settings){
+        .arguments = arguments,
+        .directory = "/",
+        .namespaces = DP_NAMESPACE_MOUNT,
+        .joins = {{DP_NAMESPACE_USER, path}},
+        .join_count = 1};
+    created = create_process(request);
+    assert(created.error == ERROR_NONE);
+
+    /* The container sits in the helper's namespace, as its root. */
+    length = readlink(path, helper_user, sizeof(helper_user) - 1);
+    assert(length > 0);
+    helper_user[length] = '\0';
+    assert(snprintf(path, sizeof(path), "/proc/%lld/ns/user",
+                    (long long)created.process.id) > 0);
+    length = readlink(path, child_user, sizeof(child_user) - 1);
+    assert(length > 0);
+    child_user[length] = '\0';
+    length = readlink("/proc/self/ns/user", own_user, sizeof(own_user) - 1);
+    assert(length > 0);
+    own_user[length] = '\0';
+    assert(strcmp(child_user, helper_user) == 0);
+    assert(strcmp(child_user, own_user) != 0);
+    assert(status_id(created.process.id, "Uid:") == (long)geteuid());
+    assert(terminate_process(created.process) == ERROR_NONE);
+
+    assert(kill(helper, SIGKILL) == 0);
+    assert(waitpid(helper, NULL, 0) == helper);
+    assert(close(ready[0]) == 0);
+    assert(rmdir(root) == 0);
+}
+
 void test_process_suite(void)
 {
     test_run_hook();
     test_create_runs_hooks();
+    test_process_creates_user_namespace();
+    test_process_joins_user_namespace();
     assert(dp_check_kernel_support() == ERROR_NONE);
     assert(error_message(ERROR_KERNEL_UNSUPPORTED) != NULL);
     test_process_operations_complete_the_lifecycle();
