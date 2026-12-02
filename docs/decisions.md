@@ -64,7 +64,14 @@ Each entry says whether it is an **owner rule** (stated by the owner, binding), 
 ### Lifecycle
 - **DELETE of a `created` container works without `--force`** (matches runc). Only `running` requires it.
 - **Forced DELETE proves cleanup before removing state**: kill the owned cgroup, terminate the process through its handle, wait (bounded) for `populated 0`, remove nested cgroups child-first. If cleanup cannot be proven, return the error and keep the state so DELETE can be retried.
+- **Forced DELETE refuses when cleanup cannot be proven at all** (owner decision, 2026-11-21): a running container with no owned cgroup and an init that is not the init of its own PID namespace fails with `ERROR_CLEANUP_UNPROVABLE` and keeps its state, because descendants could survive init. Checked through the pidfd's `NSpid` (`dp_process_owns_pid_namespace`). A created (never started) or already stopped container is not refused.
 - A cgroup that is already gone counts as empty; this is why `dp_cgroup_open` reports `ERROR_CGROUP_OPEN` for `ENOENT`.
+
+### Lifecycle hooks
+- All six OCI hooks are supported (owner decision, 2026-11-21). Paths must be absolute; a malformed hook fails CREATE with `ERROR_HOOK_CONFIG`.
+- `prestart` then `createRuntime` run in the runtime while the child waits just before its root change (`hook_gate` pipe, `paused` child report); `createContainer` runs in the child's namespaces at that same point; `startContainer` runs in the child after the START gate and before `no_new_privs`/seccomp; `poststart` and `poststop` run from START and DELETE after reloading `config.json` from the persisted (canonical, absolute) bundle path.
+- A failing hook before the program starts fails CREATE or START and tears the container down. A failing `poststart` or `poststop` hook is logged and does not undo anything (spec rule).
+- Hooks get the OCI state JSON on stdin, an empty environment unless configured, and no stdout/stderr; the default timeout is 30 seconds. START reloads the bundle, so a bundle removed after CREATE fails START (DELETE still works).
 
 ### Docker compatibility
 - Runtime logs are runc-compatible JSON when `--log-format json`; the PID file has no trailing newline; the state root can be nested and under a symlinked `/var/run`; Docker's normal lifecycle never calls `state`. Details in `DOCKER_INTEGRATION_FIXES.md`.

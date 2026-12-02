@@ -189,11 +189,17 @@ static void test_missing_process_directory_is_reported(void)
         .arguments = arguments, .environment = NULL, .directory = "/missing"};
     struct process_request request = {
         .settings = settings, .rootfs = temporary_root};
+    struct process_result created;
 
     if (geteuid() != 0)
         return;
     assert(mkdtemp(temporary_root) != NULL);
-    assert(create_process(request).error == ERROR_PROCESS_CWD);
+    created = create_process(request);
+    assert(created.error == ERROR_PROCESS_CWD);
+    /* The failed step and its errno reach the parent, not just a bare code. */
+    assert(strcmp(created.detail.operation, "chdir") == 0);
+    assert(strcmp(created.detail.subject, "/missing") == 0);
+    assert(created.detail.system_errno == ENOENT);
     assert(rmdir(temporary_root) == 0);
 }
 
@@ -811,6 +817,8 @@ static void test_pid_namespace_process_reaches_created_state(void)
         return;
     created = create_process(request);
     assert(created.error == ERROR_NONE);
+    /* Init of its own PID namespace: killing it clears the whole container. */
+    assert(verify_cleanup_provable(created.process) == ERROR_NONE);
     assert(start_process(created.process, created.execution_channel) ==
            ERROR_PROCESS_START);
     assert(terminate_process(created.process) == ERROR_NONE);
@@ -1806,8 +1814,200 @@ static void test_standard_device_links(void)
     assert(rmdir(root) == 0);
 }
 
+/** Read a small file into text; returns its length or -1. */
+static ssize_t read_text(const char *path, char *text, size_t size)
+{
+    int descriptor = open(path, O_RDONLY);
+    ssize_t length;
+
+    if (descriptor < 0)
+        return -1;
+    length = read(descriptor, text, size - 1);
+    assert(close(descriptor) == 0);
+    if (length >= 0)
+        text[length] = '\0';
+    return length;
+}
+
+/** Exercise dp_run_hook: stdin, environment, exit status, timeout. */
+static void test_run_hook(void)
+{
+    char directory[] = "/tmp/yaoci-hook.XXXXXX";
+    char output[PATH_MAX];
+    char script[PATH_MAX + 64];
+    char text[256];
+    char *copy_args[] = {"/bin/sh", "-c", script, NULL};
+    char *env[] = {"FOO=bar", NULL};
+    char big[128 * 1024];
+    struct hook_settings hook = {.path = "/bin/sh", .args = copy_args};
+    time_t started;
+
+    assert(mkdtemp(directory) != NULL);
+    assert(snprintf(output, sizeof(output), "%s/out", directory) > 0);
+
+    /* stdin carries the input and a zero exit succeeds. */
+    assert(snprintf(script, sizeof(script), "cat > %s", output) > 0);
+    assert(dp_run_hook(&hook, "state-json", 10) == ERROR_NONE);
+    assert(read_text(output, text, sizeof(text)) == 10);
+    assert(strcmp(text, "state-json") == 0);
+
+    /* The environment is exactly what was configured. */
+    assert(snprintf(script, sizeof(script), "printf %%s \"${FOO:-unset}\" > %s",
+                    output) > 0);
+    assert(dp_run_hook(&hook, "", 0) == ERROR_NONE);
+    assert(read_text(output, text, sizeof(text)) >= 0);
+    assert(strcmp(text, "unset") == 0);
+    hook.env = env;
+    assert(dp_run_hook(&hook, "", 0) == ERROR_NONE);
+    assert(read_text(output, text, sizeof(text)) >= 0);
+    assert(strcmp(text, "bar") == 0);
+    hook.env = NULL;
+
+    /* A non-zero exit, a missing program and a relative path all fail. */
+    assert(snprintf(script, sizeof(script), "exit 3") > 0);
+    assert(dp_run_hook(&hook, "", 0) == ERROR_HOOK_FAILED);
+    assert(dp_run_hook(&(struct hook_settings){.path = "/nonexistent-hook"}, "",
+                       0) == ERROR_HOOK_FAILED);
+    assert(dp_run_hook(&(struct hook_settings){.path = "relative"}, "", 0) ==
+           ERROR_INVALID_ARGUMENT);
+
+    /* A hook that never reads its input neither blocks nor kills us. */
+    memset(big, 'x', sizeof(big));
+    assert(snprintf(script, sizeof(script), "exit 0") > 0);
+    assert(dp_run_hook(&hook, big, sizeof(big)) == ERROR_NONE);
+
+    /* A hook that outlives its timeout is killed. */
+    assert(snprintf(script, sizeof(script), "exec sleep 30") > 0);
+    hook.timeout = 1;
+    started = time(NULL);
+    assert(dp_run_hook(&hook, "", 0) == ERROR_HOOK_TIMEOUT);
+    assert(time(NULL) - started < 10);
+
+    assert(unlink(output) == 0);
+    assert(rmdir(directory) == 0);
+}
+
+/** Point a hook at "/bin/sh -c script"; argv storage is supplied by the caller. */
+static void script_hook(struct hook_list *list, char *(*argv)[4],
+                        const char *script, unsigned timeout)
+{
+    size_t index = list->count++;
+
+    (*argv)[0] = "/bin/sh";
+    (*argv)[1] = "-c";
+    (*argv)[2] = (char *)script;
+    (*argv)[3] = NULL;
+    list->hooks[index] = (struct hook_settings){
+        .path = "/bin/sh", .args = *argv, .timeout = timeout};
+}
+
+/** Verify prestart, createRuntime and createContainer hooks and their order. */
+static void test_create_runs_hooks(void)
+{
+    char directory[] = "/tmp/yaoci-hooks.XXXXXX";
+    char rootfs[PATH_MAX];
+    char path[PATH_MAX];
+    char text[512];
+    char expected[64];
+    char own_mount[64];
+    char hook_mount[64];
+    char scripts[3][PATH_MAX + 128];
+    char *argv[4][4];
+    char *arguments[] = {"/not-started", NULL};
+    struct process_request request = {0};
+    struct process_result created;
+    ssize_t length;
+
+    if (geteuid() != 0)
+        return;
+    assert(mkdtemp(directory) != NULL);
+    join_path(rootfs, sizeof(rootfs), directory, "rootfs");
+    assert(mkdir(rootfs, 0700) == 0);
+    request.rootfs = rootfs;
+    request.id = "hook-test";
+    request.bundle = "/tmp/hook-bundle";
+    request.settings = (struct process_settings){
+        .arguments = arguments, .directory = "/",
+        .namespaces = DP_NAMESPACE_MOUNT};
+    assert(snprintf(scripts[0], sizeof(scripts[0]),
+                    "cat > %s/prestart.json; echo prestart >> %s/order",
+                    directory, directory) > 0);
+    assert(snprintf(scripts[1], sizeof(scripts[1]),
+                    "cat > %s/runtime.json; echo runtime >> %s/order",
+                    directory, directory) > 0);
+    assert(snprintf(scripts[2], sizeof(scripts[2]),
+                    "echo container >> %s/order; "
+                    "readlink /proc/self/ns/mnt > %s/container.mnt",
+                    directory, directory) > 0);
+    script_hook(&request.settings.hooks.stages[HOOK_PRESTART], &argv[0],
+                scripts[0], 0);
+    script_hook(&request.settings.hooks.stages[HOOK_CREATE_RUNTIME], &argv[1],
+                scripts[1], 0);
+    script_hook(&request.settings.hooks.stages[HOOK_CREATE_CONTAINER],
+                &argv[2], scripts[2], 0);
+
+    created = create_process(request);
+    assert(created.error == ERROR_NONE);
+    join_path(path, sizeof(path), directory, "order");
+    assert(read_text(path, text, sizeof(text)) > 0);
+    assert(strcmp(text, "prestart\nruntime\ncontainer\n") == 0);
+    /* The hook's stdin is the OCI state with the container's host PID. */
+    join_path(path, sizeof(path), directory, "runtime.json");
+    assert(read_text(path, text, sizeof(text)) > 0);
+    assert(strstr(text, "\"id\":\"hook-test\"") != NULL);
+    assert(strstr(text, "\"status\":\"creating\"") != NULL);
+    assert(strstr(text, "\"bundle\":\"/tmp/hook-bundle\"") != NULL);
+    assert(snprintf(expected, sizeof(expected), "\"pid\":%lld",
+                    (long long)created.process.id) > 0);
+    assert(strstr(text, expected) != NULL);
+    /* createContainer ran inside the container's mount namespace. */
+    join_path(path, sizeof(path), directory, "container.mnt");
+    length = read_text(path, hook_mount, sizeof(hook_mount));
+    assert(length > 0);
+    hook_mount[strcspn(hook_mount, "\n")] = '\0';
+    length = readlink("/proc/self/ns/mnt", own_mount, sizeof(own_mount) - 1);
+    assert(length > 0);
+    own_mount[length] = '\0';
+    assert(strcmp(hook_mount, own_mount) != 0);
+    assert(terminate_process(created.process) == ERROR_NONE);
+
+    /* A failing createRuntime hook fails CREATE and createContainer never runs. */
+    assert(unlink(path) == 0);
+    join_path(path, sizeof(path), directory, "order");
+    assert(unlink(path) == 0);
+    request.settings.hooks.stages[HOOK_PRESTART].count = 0;
+    request.settings.hooks.stages[HOOK_CREATE_RUNTIME].count = 0;
+    script_hook(&request.settings.hooks.stages[HOOK_CREATE_RUNTIME], &argv[3],
+                "exit 5", 0);
+    created = create_process(request);
+    assert(created.error == ERROR_HOOK_FAILED);
+    assert(access(path, F_OK) == -1 && errno == ENOENT);
+
+    /* A failing createContainer hook fails CREATE too. */
+    request.settings.hooks.stages[HOOK_CREATE_RUNTIME].count = 0;
+    request.settings.hooks.stages[HOOK_CREATE_CONTAINER].count = 0;
+    script_hook(&request.settings.hooks.stages[HOOK_CREATE_CONTAINER],
+                &argv[3], "exit 6", 0);
+    assert(create_process(request).error == ERROR_HOOK_FAILED);
+
+    /* A hook that exceeds its timeout is killed and fails CREATE. */
+    request.settings.hooks.stages[HOOK_CREATE_CONTAINER].count = 0;
+    script_hook(&request.settings.hooks.stages[HOOK_CREATE_RUNTIME], &argv[3],
+                "exec sleep 30", 1);
+    assert(create_process(request).error == ERROR_HOOK_TIMEOUT);
+
+    join_path(path, sizeof(path), directory, "prestart.json");
+    assert(unlink(path) == 0);
+    join_path(path, sizeof(path), directory, "runtime.json");
+    assert(unlink(path) == 0);
+    assert(rmdir(rootfs) == 0);
+    assert(rmdir(directory) == 0);
+}
+
 void test_process_suite(void)
 {
+    test_run_hook();
+    test_create_runs_hooks();
     assert(dp_check_kernel_support() == ERROR_NONE);
     assert(error_message(ERROR_KERNEL_UNSUPPORTED) != NULL);
     test_process_operations_complete_the_lifecycle();

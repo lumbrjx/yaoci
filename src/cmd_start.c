@@ -1,4 +1,6 @@
 #include "cmd_support.h"
+#include "hooks.h"
+#include "yaoci/oci_config.h"
 #include "output.h"
 #include "state.h"
 #include "yaoci/process.h"
@@ -23,6 +25,8 @@ int cmd_start(const struct global_options *global,
   struct state_session session =
       open_state(global->root, options->container_id);
   enum error_code error = session.error;
+  struct hooks_settings hooks;
+  oci_config *config = NULL;
 
   if (error)
     return fail_command("start", error);
@@ -30,13 +34,27 @@ int cmd_start(const struct global_options *global,
     close_state(&session);
     return fail_command("start", ERROR_CONTAINER_NOT_CREATED);
   }
-  error = start_process(session.state.process,
-                        session.state.execution_channel);
+  /* The bundle's hooks decide how long START may wait for the exec. */
+  error = load_config(session.state.bundle, &config);
   if (error)
     return cancel_start(&session, error);
-  error = mark_state_running(&session);
-  if (error)
+  hooks = config_hooks(config);
+  error = start_process_within(
+      session.state.process, session.state.execution_channel,
+      5000U + hook_list_budget_ms(&hooks.stages[HOOK_START_CONTAINER]));
+  if (!error)
+    error = mark_state_running(&session);
+  if (error) {
+    free_config(config);
     return cancel_start(&session, error);
+  }
+  /* A failing poststart hook is reported but the container keeps running. */
+  error = run_hook_list(&hooks.stages[HOOK_POSTSTART], session.state.id,
+                        session.state.bundle, "running",
+                        session.state.process.id);
+  if (error)
+    print_command_error("start poststart hook", error);
+  free_config(config);
   close_state(&session);
   return 0;
 }

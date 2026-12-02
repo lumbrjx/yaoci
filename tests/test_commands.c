@@ -98,8 +98,28 @@ static void test_commands_complete_the_container_lifecycle(void)
     assert(cmd_create(&global, &create) == 0);
     assert(cmd_start(&global, &start) == 0);
     assert(cmd_delete(&global, &delete) == 125);
-    assert(cmd_kill(&global, &kill) == 0);
+    /* No cgroup and no PID namespace: forced DELETE cannot prove cleanup. */
     delete.force = true;
+    assert(cmd_delete(&global, &delete) == 125);
+    {
+        struct state_session kept = open_state(global.root, delete.container_id);
+
+        assert(kept.error == ERROR_NONE);
+        assert(check_process(kept.state.process).status == PROCESS_ALIVE);
+        close_state(&kept);
+    }
+    assert(cmd_kill(&global, &kill) == 0);
+    {
+        struct state_session gone = open_state(global.root, delete.container_id);
+        int waited;
+
+        assert(gone.error == ERROR_NONE);
+        for (waited = 0; waited < 100 &&
+             check_process(gone.state.process).status != PROCESS_GONE;
+             waited++)
+            usleep(20000);
+        close_state(&gone);
+    }
     assert(cmd_delete(&global, &delete) == 0);
     assert(unlink(pid_path) == 0);
     {
@@ -212,9 +232,141 @@ static void test_delete_cleans_up_after_init_exits(void)
     assert(rmdir(temporary_root) == 0);
 }
 
+/** Write a bundle whose hooks append their name to <directory>/log. */
+static void write_hook_bundle(const char *bundle, const char *directory,
+                              const char *start_container_script,
+                              const char *poststart_script)
+{
+    char path[PATH_MAX];
+    char config[4096];
+    int length;
+    int descriptor;
+
+    char start_expanded[512];
+    char poststart_expanded[512];
+
+    assert(snprintf(start_expanded, sizeof(start_expanded),
+                    start_container_script, directory) > 0);
+    assert(snprintf(poststart_expanded, sizeof(poststart_expanded),
+                    poststart_script, directory) > 0);
+    assert(snprintf(path, sizeof(path), "%s/config.json", bundle) > 0);
+    length = snprintf(
+        config, sizeof(config),
+        "{\"ociVersion\":\"1.0.2\","
+        "\"process\":{\"terminal\":false,\"args\":[\"/bin/sleep\",\"30\"],"
+        "\"cwd\":\"/\"},\"root\":{\"path\":\"/\"},\"hooks\":{"
+        "\"createRuntime\":[{\"path\":\"/bin/sh\",\"args\":[\"sh\",\"-c\","
+        "\"echo createRuntime >> %s/log\"]}],"
+        "\"startContainer\":[{\"path\":\"/bin/sh\",\"args\":[\"sh\",\"-c\","
+        "\"%s\"]}],"
+        "\"poststart\":[{\"path\":\"/bin/sh\",\"args\":[\"sh\",\"-c\","
+        "\"%s\"]}],"
+        "\"poststop\":[{\"path\":\"/bin/sh\",\"args\":[\"sh\",\"-c\","
+        "\"echo poststop >> %s/log\"]}]}}",
+        directory, start_expanded, poststart_expanded, directory);
+    assert(length > 0 && (size_t)length < sizeof(config));
+    descriptor = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(descriptor >= 0);
+    assert(write(descriptor, config, (size_t)length) == length);
+    assert(close(descriptor) == 0);
+}
+
+/** Wait until the container's init has exited and been collected. */
+static void wait_until_gone(const char *root, const char *id)
+{
+    struct state_session session = open_state(root, id);
+    int waited;
+
+    assert(session.error == ERROR_NONE);
+    for (waited = 0; waited < 100 &&
+         check_process(session.state.process).status != PROCESS_GONE;
+         waited++)
+        usleep(20000);
+    close_state(&session);
+}
+
+/** Read a whole small file, or return an empty string when it is missing. */
+static void read_log(const char *directory, char *text, size_t size)
+{
+    char path[PATH_MAX];
+    int descriptor;
+    ssize_t length;
+
+    assert(snprintf(path, sizeof(path), "%s/log", directory) > 0);
+    text[0] = '\0';
+    descriptor = open(path, O_RDONLY);
+    if (descriptor < 0)
+        return;
+    length = read(descriptor, text, size - 1);
+    assert(length >= 0);
+    text[length] = '\0';
+    assert(close(descriptor) == 0);
+}
+
+/** Lifecycle hooks run at the right commands and in the right order. */
+static void test_commands_run_lifecycle_hooks(void)
+{
+    char directory[] = "/tmp/yaoci-hook-commands.XXXXXX";
+    char bundle[PATH_MAX];
+    char log_path[PATH_MAX];
+    char text[256];
+    struct global_options global = {0};
+    struct create_options create = {.container_id = "hooked"};
+    struct start_options start = {"hooked"};
+    struct kill_options kill = {.container_id = "hooked", .signal = "TERM"};
+    struct delete_options delete = {"hooked", false};
+
+    if (geteuid() != 0)
+        return;
+    assert(mkdtemp(directory) != NULL);
+    assert(snprintf(bundle, sizeof(bundle), "%s/bundle", directory) > 0);
+    assert(snprintf(log_path, sizeof(log_path), "%s/log", directory) > 0);
+    assert(mkdir(bundle, 0700) == 0);
+    global.root = directory;
+    create.bundle = bundle;
+
+    /* Every hook runs once, in lifecycle order. */
+    write_hook_bundle(bundle, directory, "echo startContainer >> %s/log",
+                      "echo poststart >> %s/log");
+    assert(cmd_create(&global, &create) == 0);
+    assert(cmd_start(&global, &start) == 0);
+    assert(cmd_kill(&global, &kill) == 0);
+    wait_until_gone(global.root, "hooked");
+    assert(cmd_delete(&global, &delete) == 0);
+    read_log(directory, text, sizeof(text));
+    assert(strcmp(text, "createRuntime\nstartContainer\npoststart\npoststop\n") ==
+           0);
+    assert(unlink(log_path) == 0);
+
+    /* A failing startContainer hook fails START and stops the container. */
+    write_hook_bundle(bundle, directory, "exit 1", "echo poststart >> %s/log");
+    assert(cmd_create(&global, &create) == 0);
+    assert(cmd_start(&global, &start) == 125);
+    read_log(directory, text, sizeof(text));
+    assert(strcmp(text, "createRuntime\n") == 0);
+    assert(cmd_delete(&global, &delete) == 0);
+    assert(unlink(log_path) == 0);
+
+    /* A failing poststart hook is reported but START still succeeds. */
+    write_hook_bundle(bundle, directory, "echo startContainer >> %s/log",
+                      "exit 1");
+    assert(cmd_create(&global, &create) == 0);
+    assert(cmd_start(&global, &start) == 0);
+    assert(cmd_kill(&global, &kill) == 0);
+    wait_until_gone(global.root, "hooked");
+    assert(cmd_delete(&global, &delete) == 0);
+    assert(unlink(log_path) == 0);
+
+    assert(snprintf(log_path, sizeof(log_path), "%s/config.json", bundle) > 0);
+    assert(unlink(log_path) == 0);
+    assert(rmdir(bundle) == 0);
+    assert(rmdir(directory) == 0);
+}
+
 void test_command_suite(void)
 {
     test_commands_complete_the_container_lifecycle();
     test_start_keeps_failed_execution_out_of_running_state();
     test_delete_cleans_up_after_init_exits();
+    test_commands_run_lifecycle_hooks();
 }

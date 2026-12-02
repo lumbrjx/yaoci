@@ -35,14 +35,98 @@ static bool configured_text(const char *text) {
   return text != NULL && text[0] != '\0';
 }
 
-/** Return whether any lifecycle hook would need to be executed. */
-static bool configured_hooks(
-    const runtime_spec_schema_config_schema_hooks *hooks) {
-  return hooks != NULL &&
-         (hooks->prestart_len != 0 || hooks->create_runtime_len != 0 ||
-          hooks->create_container_len != 0 ||
-          hooks->start_container_len != 0 || hooks->poststart_len != 0 ||
-          hooks->poststop_len != 0);
+/** Return the OCI hook array and length for one lifecycle stage. */
+static runtime_spec_schema_defs_hook *const *
+hook_array(const runtime_spec_schema_config_schema_hooks *hooks,
+           enum hook_stage stage, size_t *length) {
+  switch (stage) {
+  case HOOK_PRESTART:
+    *length = hooks->prestart_len;
+    return hooks->prestart;
+  case HOOK_CREATE_RUNTIME:
+    *length = hooks->create_runtime_len;
+    return hooks->create_runtime;
+  case HOOK_CREATE_CONTAINER:
+    *length = hooks->create_container_len;
+    return hooks->create_container;
+  case HOOK_START_CONTAINER:
+    *length = hooks->start_container_len;
+    return hooks->start_container;
+  case HOOK_POSTSTART:
+    *length = hooks->poststart_len;
+    return hooks->poststart;
+  default:
+    *length = hooks->poststop_len;
+    return hooks->poststop;
+  }
+}
+
+/** Return whether every entry is non-NULL "NAME=value" text. */
+static bool valid_hook_environment(char *const *env, size_t length) {
+  size_t index;
+
+  for (index = 0; index < length; index++) {
+    if (env == NULL || env[index] == NULL || strchr(env[index], '=') == NULL ||
+        env[index][0] == '=')
+      return false;
+  }
+  return true;
+}
+
+/** Validate every lifecycle hook; a malformed hook fails the container. */
+static enum error_code validate_hooks(const oci_config *config) {
+  enum hook_stage stage;
+
+  if (config->hooks == NULL)
+    return ERROR_NONE;
+  for (stage = 0; stage < HOOK_STAGE_COUNT; stage++) {
+    size_t length;
+    runtime_spec_schema_defs_hook *const *list =
+        hook_array(config->hooks, stage, &length);
+    size_t index;
+
+    if (length > HOOK_MAX || (length != 0 && list == NULL))
+      return ERROR_HOOK_CONFIG;
+    for (index = 0; index < length; index++) {
+      const runtime_spec_schema_defs_hook *hook = list[index];
+
+      if (hook == NULL || hook->path == NULL || hook->path[0] != '/' ||
+          (hook->timeout_present && hook->timeout <= 0) ||
+          (hook->args_len != 0 &&
+           (hook->args == NULL || hook->args[0] == NULL)) ||
+          !valid_hook_environment(hook->env, hook->env_len))
+        return ERROR_HOOK_CONFIG;
+    }
+  }
+  return ERROR_NONE;
+}
+
+struct hooks_settings config_hooks(const oci_config *config) {
+  struct hooks_settings result = {0};
+  enum hook_stage stage;
+
+  if (config == NULL || config->hooks == NULL)
+    return result;
+  for (stage = 0; stage < HOOK_STAGE_COUNT; stage++) {
+    size_t length;
+    runtime_spec_schema_defs_hook *const *list =
+        hook_array(config->hooks, stage, &length);
+    size_t index;
+
+    if (length > HOOK_MAX)
+      length = HOOK_MAX;
+    for (index = 0; index < length; index++) {
+      result.stages[stage].hooks[index] = (struct hook_settings){
+          .path = list[index]->path,
+          .args = list[index]->args_len != 0 ? list[index]->args : NULL,
+          .env = list[index]->env_len != 0 ? list[index]->env : NULL,
+          .timeout = list[index]->timeout_present
+                         ? (unsigned)list[index]->timeout
+                         : 0};
+    }
+    result.stages[stage].count = length;
+  }
+  return result;
 }
 
 /** Reject process settings which the execution path does not yet enforce. */
@@ -137,7 +221,7 @@ static bool unsupported_linux_settings(const oci_config *config) {
 static enum error_code validate_supported_settings(const oci_config *config) {
   size_t index;
 
-  if (configured_hooks(config->hooks) || configured_text(config->domainname) ||
+  if (configured_text(config->domainname) ||
       unsupported_process_settings(config) || unsupported_linux_settings(config))
     return ERROR_UNSUPPORTED_OCI_CONFIG;
   for (index = 0; index < config->mounts_len; index++) {
@@ -463,7 +547,9 @@ enum error_code validate_config(const oci_config *config) {
   error = validate_path_rules(config);
   if (error)
     return error;
-  error = validate_device_nodes(config);
+  error = validate_hooks(config);
+  if (!error)
+    error = validate_device_nodes(config);
   if (error)
     return error;
   process = config_process(config);
@@ -524,6 +610,7 @@ struct process_settings config_process(const oci_config *config) {
   settings.environment = config->process->env;
   settings.directory = config->process->cwd;
   settings.hostname = config->hostname;
+  settings.hooks = config_hooks(config);
   settings.terminal = config->process->terminal;
   settings.no_new_privileges = config->process->no_new_privileges;
   settings.root_readonly =

@@ -247,6 +247,41 @@ struct io_priority_settings {
   bool configured;
 };
 
+#define HOOK_MAX 8
+
+/** OCI lifecycle points at which hooks run. */
+enum hook_stage {
+  HOOK_PRESTART,
+  HOOK_CREATE_RUNTIME,
+  HOOK_CREATE_CONTAINER,
+  HOOK_START_CONTAINER,
+  HOOK_POSTSTART,
+  HOOK_POSTSTOP,
+  HOOK_STAGE_COUNT,
+};
+
+/** One hook program; pointers are borrowed from the parsed configuration. */
+struct hook_settings {
+  const char *path;
+  /** NULL-terminated argv, or NULL to run the path with itself as argv[0]. */
+  char **args;
+  /** NULL-terminated environment; NULL means an empty environment. */
+  char **env;
+  /** Seconds; 0 means the runtime default. */
+  unsigned timeout;
+};
+
+/** Hooks of one stage in configured order. */
+struct hook_list {
+  struct hook_settings hooks[HOOK_MAX];
+  size_t count;
+};
+
+/** Every configured lifecycle hook, indexed by stage. */
+struct hooks_settings {
+  struct hook_list stages[HOOK_STAGE_COUNT];
+};
+
 /** Borrowed settings used to prepare and execute a process. */
 struct process_settings {
   char **arguments;
@@ -282,6 +317,7 @@ struct process_settings {
   unsigned namespaces;
   struct namespace_join joins[PROCESS_NAMESPACE_JOIN_MAX];
   size_t join_count;
+  struct hooks_settings hooks;
 };
 
 /** Process ID paired with the kernel marker that identifies its lifetime. */
@@ -303,6 +339,9 @@ struct process_request {
   const char *rootfs;
   unsigned preserve_fds;
   bool no_pivot;
+  /** Container identity reported to lifecycle hooks (may be NULL). */
+  const char *id;
+  const char *bundle;
 };
 
 /** Process creation outcome returned as one value. */
@@ -328,6 +367,11 @@ struct process_result create_process(struct process_request request);
 enum error_code start_process(struct process_identity process,
                               int execution_channel);
 
+/** Like start_process, waiting up to timeout_ms for the program to exec. */
+enum error_code start_process_within(struct process_identity process,
+                                     int execution_channel,
+                                     unsigned timeout_ms);
+
 /** Send a named or numeric signal to an identity-checked process. */
 enum error_code signal_process(struct process_identity process,
                                const char *signal_name);
@@ -339,6 +383,13 @@ enum error_code signal_processes(struct process_identity process,
 
 /** Terminate a process if its persisted identity is still current. */
 enum error_code terminate_process(struct process_identity process);
+
+/**
+ * Succeed when killing this process is enough to clear the container: it is
+ * gone, or it is the init of its own PID namespace. Otherwise descendants
+ * could survive with no owned cgroup to find them.
+ */
+enum error_code verify_cleanup_provable(struct process_identity process);
 
 /** Determine whether a persisted process identity is still alive. */
 struct process_check check_process(struct process_identity process);

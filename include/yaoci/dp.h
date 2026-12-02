@@ -16,6 +16,7 @@ struct scheduler_settings;
 struct io_priority_settings;
 struct namespace_join;
 struct device_settings;
+struct hook_settings;
 struct process_limit;
 struct process_capabilities;
 struct seccomp_settings;
@@ -63,6 +64,8 @@ struct dp_fd_io {
 struct dp_child_report {
   enum error_code error;
   struct error_detail detail;
+  /** The child waits for the parent to run runtime hooks before continuing. */
+  bool paused;
 };
 
 /** Parser-ready stream opened from a validated bundle configuration. */
@@ -223,6 +226,9 @@ struct dp_stream_result dp_open_config(const char *bundle);
 
 /** Close a configuration stream after parsing. */
 enum error_code dp_close_config(FILE *stream);
+
+/** Canonical absolute form of a bundle path, so later commands can reload it. */
+struct dp_path_result dp_canonical_path(const char *path);
 
 /** Resolve a configured root path and enforce relative bundle containment. */
 struct dp_path_result dp_resolve_root(const char *bundle,
@@ -396,6 +402,13 @@ struct dp_process_handle {
  */
 struct dp_process_handle dp_open_process(pid_t process, uint64_t started_at);
 
+/**
+ * Report whether the handle's process is the init of its own PID namespace,
+ * so killing it kills every process inside that namespace.
+ */
+enum error_code dp_process_owns_pid_namespace(const struct dp_process_handle *handle,
+                                              bool *owns);
+
 /** Close a handle's descriptor and mark it unusable. */
 void dp_close_process(struct dp_process_handle *handle);
 
@@ -440,9 +453,13 @@ enum dp_root_entry {
   DP_ROOT_MOVE,
 };
 
-/** Enter a root directory and select the process working directory. */
-enum error_code dp_enter_root(int root, const char *directory,
-                              enum dp_root_entry entry);
+/**
+ * Enter a root directory and select the process working directory. A failure
+ * names the failed step and carries its errno; destination is the working
+ * directory when chdir failed.
+ */
+struct dp_mount_result dp_enter_root(int root, const char *directory,
+                                     enum dp_root_entry entry);
 
 /** Replace supplementary groups, GID, and UID in privilege-safe order. */
 enum error_code dp_set_user(uid_t uid, gid_t gid, const gid_t *groups,
@@ -542,6 +559,15 @@ enum error_code dp_set_hostname(const char *hostname);
 struct dp_mount_result dp_apply_mounts(int root,
                                        const struct mount_settings *mounts,
                                        size_t count);
+
+/**
+ * Run one lifecycle hook: execve its absolute path with the configured argv
+ * and environment, feed input on stdin, discard its output, and wait for it.
+ * A non-zero exit or signal is ERROR_HOOK_FAILED; exceeding the timeout (the
+ * default is 30 seconds) kills the hook and gives ERROR_HOOK_TIMEOUT.
+ */
+enum error_code dp_run_hook(const struct hook_settings *hook,
+                            const char *input, size_t size);
 
 /** Fail with ERROR_KERNEL_UNSUPPORTED when openat2 or mount_setattr is missing. */
 enum error_code dp_check_kernel_support(void);

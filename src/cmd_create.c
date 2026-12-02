@@ -93,6 +93,7 @@ static enum error_code deliver_process_descriptor(
 
 /** Create a stopped process from a validated bundle configuration. */
 static struct process_result create_bundle_process(const char *bundle,
+                                                   const char *id,
                                                    unsigned preserve_fds,
                                                    bool no_pivot,
                                                    enum cgroup_manager manager) {
@@ -121,7 +122,9 @@ static struct process_result create_bundle_process(const char *bundle,
                                        .cgroup = config_cgroup(config, manager),
                                        .rootfs = rootfs,
                                        .preserve_fds = preserve_fds,
-                                       .no_pivot = no_pivot};
+                                       .no_pivot = no_pivot,
+                                       .id = id,
+                                       .bundle = bundle};
     result = create_process(request);
   } else {
     result.error = error;
@@ -135,14 +138,18 @@ int cmd_create(const struct global_options *global,
   enum cgroup_manager manager = global->systemd_cgroup
                                     ? CGROUP_MANAGER_SYSTEMD
                                     : CGROUP_MANAGER_FILESYSTEM;
-  struct process_result created =
-      create_bundle_process(options->bundle, options->preserve_fds,
-                            options->no_pivot, manager);
+  struct dp_path_result bundle = dp_canonical_path(options->bundle);
+  struct process_result created = {0};
   struct dp_pid_file pid_file = {0};
   struct container_state state;
   enum error_code error;
   bool state_saved = false;
 
+  if (bundle.error)
+    return fail_command("create", bundle.error);
+  created = create_bundle_process(bundle.path, options->container_id,
+                                  options->preserve_fds, options->no_pivot,
+                                  manager);
   if (created.error)
     return fail_command_detail("create", created.error, created.detail);
   error = deliver_terminal(&created.terminal_master,
@@ -158,7 +165,7 @@ int cmd_create(const struct global_options *global,
   }
   if (error)
     return cancel_create(created.process, created.cgroup, &pid_file, error);
-  error = init_state(&state, options->container_id, options->bundle,
+  error = init_state(&state, options->container_id, bundle.path,
                      created.process, created.cgroup,
                      created.execution_channel);
   if (!error) {

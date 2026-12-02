@@ -72,6 +72,12 @@ struct process_check check_process(struct process_identity process) {
 
 enum error_code start_process(struct process_identity process,
                               int execution_channel) {
+  return start_process_within(process, execution_channel, 5000U);
+}
+
+enum error_code start_process_within(struct process_identity process,
+                                     int execution_channel,
+                                     unsigned timeout_ms) {
   struct dp_process_handle handle;
   enum error_code error = open_identity(process, &handle);
 
@@ -79,7 +85,7 @@ enum error_code start_process(struct process_identity process,
     return error;
   if (handle.state != DP_PROCESS_ALIVE)
     return ERROR_PROCESS_NOT_FOUND;
-  error = dp_resume_process(&handle, process.id, execution_channel, 5000U);
+  error = dp_resume_process(&handle, process.id, execution_channel, timeout_ms);
   dp_close_process(&handle);
   return error;
 }
@@ -119,6 +125,22 @@ enum error_code signal_processes(struct process_identity process,
   if (check.status == PROCESS_GONE)
     return ERROR_PROCESS_NOT_FOUND;
   return signal_cgroup(cgroup, number);
+}
+
+enum error_code verify_cleanup_provable(struct process_identity process) {
+  struct dp_process_handle handle;
+  enum error_code error = open_identity(process, &handle);
+  bool owns = false;
+
+  if (error || handle.state != DP_PROCESS_ALIVE) {
+    dp_close_process(&handle);
+    return error;
+  }
+  error = dp_process_owns_pid_namespace(&handle, &owns);
+  dp_close_process(&handle);
+  if (error)
+    return error;
+  return owns ? ERROR_NONE : ERROR_CLEANUP_UNPROVABLE;
 }
 
 enum error_code terminate_process(struct process_identity process) {

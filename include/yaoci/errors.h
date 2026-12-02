@@ -114,6 +114,10 @@ enum error_code {
   ERROR_STATE_REMOVE,
   ERROR_CONTAINER_NOT_CREATED,
   ERROR_CONTAINER_RUNNING,
+  ERROR_CLEANUP_UNPROVABLE,
+  ERROR_HOOK_CONFIG,
+  ERROR_HOOK_FAILED,
+  ERROR_HOOK_TIMEOUT,
 };
 
 /** Optional system detail attached to a stable runtime error code. */

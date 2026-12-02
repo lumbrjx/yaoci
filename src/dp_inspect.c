@@ -68,3 +68,37 @@ struct dp_process_info dp_inspect_process(pid_t process) {
     result.error = ERROR_PROCESS_INSPECT;
   return result;
 }
+
+enum error_code
+dp_process_owns_pid_namespace(const struct dp_process_handle *handle,
+                              bool *owns) {
+  char path[64];
+  char line[256];
+  FILE *stream;
+  enum error_code error = ERROR_PROCESS_INSPECT;
+
+  if (handle == NULL || owns == NULL || handle->descriptor < 0)
+    return ERROR_INVALID_ARGUMENT;
+  *owns = false;
+  /* A pidfd's fdinfo lists the pid in every namespace, outermost first. */
+  if (snprintf(path, sizeof(path), "/proc/self/fdinfo/%d",
+               handle->descriptor) < 0)
+    return ERROR_PROCESS_INSPECT;
+  stream = fopen(path, "r");
+  if (stream == NULL)
+    return ERROR_PROCESS_INSPECT;
+  while (fgets(line, sizeof(line), stream) != NULL) {
+    char *last;
+
+    if (strncmp(line, "NSpid:", 6) != 0)
+      continue;
+    last = strrchr(line, '\t');
+    /* Init of a nested namespace ends in 1 and has more than one entry. */
+    *owns = last != NULL && last > strchr(line, '\t') && atol(last + 1) == 1;
+    error = ERROR_NONE;
+    break;
+  }
+  if (fclose(stream) != 0)
+    error = ERROR_PROCESS_INSPECT;
+  return error;
+}

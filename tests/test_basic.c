@@ -480,8 +480,30 @@ static void test_unsupported_config_settings(void)
     config->root->readonly_present = 0;
     assert(!config_process(config).root_readonly);
 
+    /* Hooks are supported now: valid ones pass and are normalized. */
     config->hooks = &lifecycle;
-    assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);
+    assert(validate_config(config) == ERROR_NONE);
+    assert(config_process(config).hooks.stages[HOOK_PRESTART].count == 1);
+    assert(strcmp(config_process(config)
+                      .hooks.stages[HOOK_PRESTART].hooks[0].path,
+                  "/hook") == 0);
+    assert(config_process(config).hooks.stages[HOOK_POSTSTOP].count == 0);
+    hook.path = "relative/hook";
+    assert(validate_config(config) == ERROR_HOOK_CONFIG);
+    hook.path = "/hook";
+    hook.timeout_present = 1;
+    hook.timeout = 0;
+    assert(validate_config(config) == ERROR_HOOK_CONFIG);
+    hook.timeout_present = 0;
+    {
+        char *bad_env[] = {"NOEQUALS", NULL};
+
+        hook.env = bad_env;
+        hook.env_len = 1;
+        assert(validate_config(config) == ERROR_HOOK_CONFIG);
+        hook.env = NULL;
+        hook.env_len = 0;
+    }
     config->hooks = original_hooks;
     config->domainname = "example.test";
     assert(validate_config(config) == ERROR_UNSUPPORTED_OCI_CONFIG);

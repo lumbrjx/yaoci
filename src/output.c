@@ -71,12 +71,14 @@ enum error_code print_command_error_detail(const char *command,
   system_message = detail.system_errno == 0 ? NULL
                                              : strerror(detail.system_errno);
   if (system_message != NULL)
-    length = snprintf(message, sizeof(message), "%s: %s %s: %s",
-                      error_message(error), detail.operation, detail.subject,
+    length = snprintf(message, sizeof(message), "%s: %s%s%s: %s",
+                      error_message(error), detail.operation,
+                      detail.subject[0] != '\0' ? " " : "", detail.subject,
                       system_message);
   else
-    length = snprintf(message, sizeof(message), "%s: %s %s",
-                      error_message(error), detail.operation, detail.subject);
+    length = snprintf(message, sizeof(message), "%s: %s%s%s",
+                      error_message(error), detail.operation,
+                      detail.subject[0] != '\0' ? " " : "", detail.subject);
   if (length < 0 || (size_t)length >= sizeof(message))
     return ERROR_OUTPUT;
   return log_runtime_error(command, message);

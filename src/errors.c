@@ -219,6 +219,14 @@ const char *error_message(enum error_code code) {
     return "cannot remove container state";
   case ERROR_CONTAINER_NOT_CREATED:
     return "container is not in created state";
+  case ERROR_HOOK_CONFIG:
+    return "invalid lifecycle hook configuration";
+  case ERROR_HOOK_FAILED:
+    return "lifecycle hook failed";
+  case ERROR_HOOK_TIMEOUT:
+    return "lifecycle hook timed out";
+  case ERROR_CLEANUP_UNPROVABLE:
+    return "cannot prove cleanup: container has no owned cgroup or PID namespace";
   case ERROR_CONTAINER_RUNNING:
     return "container is still running";
   }

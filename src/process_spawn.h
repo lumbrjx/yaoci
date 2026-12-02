@@ -14,6 +14,8 @@ struct child_handoff {
   int execution_channel;
   int start_gate;
   int terminal_master;
+  /** Release for the child's runtime-hook pause; -1 when none is used. */
+  int hook_gate;
   enum error_code error;
 };
 
@@ -23,6 +25,7 @@ struct child_handoff spawn_process(struct process_request request,
                                    size_t stack_size);
 
 /** Confirm the stopped handoff and return the process identity. */
-struct process_result confirm_process(struct child_handoff handoff);
+struct process_result confirm_process(struct process_request request,
+                                      struct child_handoff handoff);
 
 #endif /* YAOCI_PROCESS_SPAWN_H */

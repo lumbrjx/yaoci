@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "hooks.h"
 #include "process_child.h"
 #include "yaoci/dp.h"
 
@@ -45,11 +46,9 @@ static bool replaces_device_directory(struct process_settings settings) {
 
 /** Apply the filesystem and identity settings required before execution. */
 static enum error_code apply_process_settings(
-    int rootfs, struct process_settings settings, enum dp_root_entry entry) {
-  enum error_code error = dp_enter_root(rootfs, settings.directory, entry);
+    struct process_settings settings) {
+  enum error_code error;
 
-  if (error)
-    return error;
   /* Scheduling and I/O priority may need privileges dropped later. */
   error = dp_apply_scheduler(&settings.scheduler);
   if (error)
@@ -72,6 +71,27 @@ static enum error_code apply_process_settings(
   if (error)
     return error;
   return dp_set_capabilities(&settings.capabilities);
+}
+
+/**
+ * Pause for the parent's runtime hooks, learn the host PID, then run the
+ * createContainer hooks inside this child's namespaces.
+ */
+static enum error_code pause_for_runtime_hooks(
+    const struct process_request *request, struct creation_files files,
+    int64_t *pid) {
+  struct dp_child_report paused = {.paused = true};
+  struct dp_fd_io transferred = dp_write(files.errors[1], &paused,
+                                         sizeof(paused));
+
+  if (transferred.error || transferred.size != sizeof(paused))
+    return ERROR_PROCESS_CREATE;
+  transferred = dp_read(files.hook_gate[0], pid, sizeof(*pid));
+  if (transferred.error || transferred.size != sizeof(*pid))
+    return ERROR_HOOK_FAILED;
+  dp_close(files.hook_gate[0]);
+  return run_hook_list(&request->settings.hooks.stages[HOOK_CREATE_CONTAINER],
+                       request->id, request->bundle, "creating", *pid);
 }
 
 /** Report completed setup and wait until CREATE releases the START gate. */
@@ -98,9 +118,12 @@ void run_process_child(struct process_request request,
                        struct creation_files files) {
   struct process_settings settings = request.settings;
   enum dp_root_entry entry = DP_ROOT_CHROOT;
+  struct dp_mount_result entered;
   enum error_code error;
+  int64_t host_pid = 0;
 
   dp_close(files.terminal_master);
+  dp_close(files.hook_gate[1]);
   error = dp_join_namespaces(settings.joins, settings.join_count);
   if (!error)
     error = dp_enter_namespaces(settings.namespaces);
@@ -159,11 +182,23 @@ void run_process_child(struct process_request request,
   }
   if (settings.terminal)
     error = dp_attach_terminal(files.terminal_slave);
-  if (!error)
-    error = apply_process_settings(files.rootfs, settings, entry);
+  if (error)
+    dp_abort_child(files.errors[1], child_error(error));
+  if (hooks_need_handoff(&settings.hooks)) {
+    error = pause_for_runtime_hooks(&request, files, &host_pid);
+    if (error)
+      dp_abort_child(files.errors[1], child_error(error));
+  }
+  entered = dp_enter_root(files.rootfs, settings.directory, entry);
+  if (entered.error)
+    dp_abort_child(files.errors[1], mount_report(entered));
+  error = apply_process_settings(settings);
   if (error)
     dp_abort_child(files.errors[1], child_error(error));
   error = wait_for_start(files);
+  if (!error)
+    error = run_hook_list(&settings.hooks.stages[HOOK_START_CONTAINER],
+                          request.id, request.bundle, "created", host_pid);
   if (!error)
     error = dp_set_no_new_privileges(settings.no_new_privileges);
   if (!error)

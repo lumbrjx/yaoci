@@ -36,6 +36,9 @@ const char *config_rootfs(const oci_config *config);
 enum error_code resolve_rootfs(const char *bundle, const oci_config *config,
                                char path[PATH_MAX]);
 
+/** Return the normalized, borrowed lifecycle hooks (valid after validate). */
+struct hooks_settings config_hooks(const oci_config *config);
+
 /** Return borrowed settings for the configured process. */
 struct process_settings config_process(const oci_config *config);
 

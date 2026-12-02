@@ -1,3 +1,4 @@
+#include "hooks.h"
 #include <limits.h>
 #include <string.h>
 
@@ -108,7 +109,8 @@ struct process_result create_process(struct process_request request) {
     result.error = cgroup.error;
     return result;
   }
-  files = open_creation_files(request.rootfs, request.settings.terminal);
+  files = open_creation_files(request.rootfs, request.settings.terminal,
+                              hooks_need_handoff(&request.settings.hooks));
   if (files.error) {
     discard_cgroup(&cgroup);
     return (struct process_result){.terminal_master = -1,
@@ -122,5 +124,5 @@ struct process_result create_process(struct process_request request) {
                                    .execution_channel = -1,
                                    .error = handoff.error};
   }
-  return finish_cgroup(confirm_process(handoff), &cgroup);
+  return finish_cgroup(confirm_process(request, handoff), &cgroup);
 }

@@ -47,13 +47,16 @@ void close_creation_files(struct creation_files files) {
   dp_close(files.errors[1]);
   dp_close(files.start_gate[0]);
   dp_close(files.start_gate[1]);
+  dp_close(files.hook_gate[0]);
+  dp_close(files.hook_gate[1]);
   dp_close_terminal(files.terminal_master);
   dp_close_terminal(files.terminal_slave);
 }
 
-struct creation_files open_creation_files(const char *rootfs, bool terminal) {
+struct creation_files open_creation_files(const char *rootfs, bool terminal,
+                                          bool hook_gate) {
   struct creation_files files = {
-      -1, {-1, -1}, {-1, -1}, -1, -1, ERROR_NONE};
+      -1, {-1, -1}, {-1, -1}, {-1, -1}, -1, -1, ERROR_NONE};
 
   files.error = dp_prepare_standard_io();
   if (files.error)
@@ -73,7 +76,9 @@ struct creation_files open_creation_files(const char *rootfs, bool terminal) {
     close_creation_files(files);
     return files;
   }
-  if (terminal)
+  if (hook_gate)
+    files.error = open_start_gate(files.hook_gate);
+  if (!files.error && terminal)
     files.error = open_terminal(&files);
   if (files.error)
     close_creation_files(files);

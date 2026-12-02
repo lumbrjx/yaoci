@@ -180,6 +180,16 @@ static enum error_code check_root_directory(const char *path) {
                                            : ERROR_ROOTFS_NOT_DIRECTORY;
 }
 
+struct dp_path_result dp_canonical_path(const char *path) {
+  struct dp_path_result result = {{0}, ERROR_NONE};
+
+  if (path == NULL)
+    return (struct dp_path_result){{0}, ERROR_INVALID_ARGUMENT};
+  if (realpath(path, result.path) == NULL)
+    result.error = ERROR_BUNDLE_OPEN;
+  return result;
+}
+
 struct dp_path_result dp_resolve_root(const char *bundle,
                                       const char *configured_path) {
   struct dp_path_result result = {{0}, ERROR_NONE};

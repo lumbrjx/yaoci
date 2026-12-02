@@ -121,23 +121,41 @@ static enum error_code move_into_root(int root) {
   return ERROR_NONE;
 }
 
-enum error_code dp_enter_root(int root, const char *directory,
-                              enum dp_root_entry entry) {
+struct dp_mount_result dp_enter_root(int root, const char *directory,
+                                     enum dp_root_entry entry) {
   enum error_code error = ERROR_NONE;
+  const char *operation = "chroot";
+  const char *subject = NULL;
+  int saved = 0;
 
   if (root < 0 || directory == NULL)
-    return ERROR_INVALID_ARGUMENT;
-  if (entry == DP_ROOT_PIVOT)
+    return (struct dp_mount_result){.error = ERROR_INVALID_ARGUMENT};
+  errno = 0;
+  if (entry == DP_ROOT_PIVOT) {
+    operation = "pivot_root";
     error = pivot_into_root(root);
-  else if (entry == DP_ROOT_MOVE)
+  } else if (entry == DP_ROOT_MOVE) {
+    operation = "move_root";
     error = move_into_root(root);
-  else if (fchdir(root) == -1 || chroot(".") == -1 || chdir("/") == -1)
+  } else if (fchdir(root) == -1 || chroot(".") == -1 || chdir("/") == -1) {
     error = ERROR_ROOTFS_ENTER;
-  if (close(root) == -1 && !error)
+  }
+  /* Keep the failing step's errno before the cleanup close can replace it. */
+  saved = errno;
+  if (close(root) == -1 && !error) {
     error = ERROR_ROOTFS_ENTER;
-  if (!error && chdir(directory) == -1)
+    operation = "close";
+    saved = errno;
+  }
+  if (!error && chdir(directory) == -1) {
     error = ERROR_PROCESS_CWD;
-  return error;
+    operation = "chdir";
+    subject = directory;
+    saved = errno;
+  }
+  if (!error)
+    return (struct dp_mount_result){0};
+  return (struct dp_mount_result){error, saved, operation, subject};
 }
 
 enum error_code dp_set_user(uid_t uid, gid_t gid, const gid_t *groups,
