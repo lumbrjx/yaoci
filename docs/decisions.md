@@ -22,7 +22,7 @@ Each entry says whether it is an **owner rule** (stated by the owner, binding), 
 2. **Raw OS and libc calls live only in `src/dp_*.c`.** Everything else uses the typed interfaces in `include/yaoci/dp.h`.
 3. **Reuse before adding.** Before a raw call in a data-plane file, look for an existing `dp_*` helper with the right semantics (for example `dp_write` for partial writes and `EINTR`). Add a new helper only when none fits, and keep resource-specific opening, validation and error mapping inside the owning operation instead of making a generic interface.
 4. **Run `make check` after any data-plane change.** It includes the boundary check.
-5. **The owner runs `make docker-test`.** It needs their sudo password and edits Docker's daemon config. Agents do not run it. Ask the owner to run it and to paste the failure if there is one.
+5. **The owner runs `make test`, `make docker-test`, `make docker-userns-test` and `make real-root-test`.** `make test` runs everything (check, real root, both Docker lifecycles); the others need sudo and the Docker ones edit Docker's daemon config. Agents run `make check` only and never `make test`. Ask the owner to run it and to paste the failure if there is one.
 6. **Explain at the level asked.** When the owner says they do not understand something, rebuild the explanation from fundamentals and stay technical (real commands, real output, kernel semantics). Running a small demo in the scratchpad is welcome; do not put demos in the repo.
 
 ## Code guardrails (agreed)

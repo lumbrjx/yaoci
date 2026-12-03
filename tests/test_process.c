@@ -2054,7 +2054,10 @@ static void check_user_namespace(struct id_mapping map, long expected_host_id)
         .uid_maps = {map},
         .uid_map_count = 1,
         .gid_maps = {map},
-        .gid_map_count = 1};
+        .gid_map_count = 1,
+        /* Docker sets this; it must survive becoming the namespace's root. */
+        .oom_score_adj = 300,
+        .oom_score_adj_configured = true};
     created = create_process(request);
     if (created.error != ERROR_NONE)
         fprintf(stderr, "user namespace map %u->%u x%u failed: %s (%s %s, errno %d)\n",
@@ -2086,6 +2089,10 @@ static void check_user_namespace(struct id_mapping map, long expected_host_id)
     assert(strcmp(child_user, own_user) != 0);
     assert(status_id(created.process.id, "Uid:") == expected_host_id);
     assert(status_id(created.process.id, "Gid:") == expected_host_id);
+    assert(snprintf(path, sizeof(path), "/proc/%lld/oom_score_adj",
+                    (long long)created.process.id) > 0);
+    assert(read_text(path, text, sizeof(text)) > 0);
+    assert(atoi(text) == 300);
     /* mknod is refused here, so /dev/null is the host node bound in. */
     assert(snprintf(path, sizeof(path), "/proc/%lld/root/dev/null",
                     (long long)created.process.id) > 0);

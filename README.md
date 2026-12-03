@@ -23,11 +23,16 @@ cd libocispec
 ```sh
 make build
 ./build/yaoci create --bundle /path/to/bundle container-id
-make test
+make check
 ```
 
 For a nonstandard installation, point pkg-config at its metadata before
 building, for example `PKG_CONFIG_PATH=/opt/lib/pkgconfig make build`.
+
+`make test` runs every test: syntax and boundary checks, the unit tests, the
+suite under a user namespace and as real root, and the Docker lifecycles with and
+without `userns-remap`. It needs `sudo` and Docker. Use `make check` for the
+quick, unprivileged subset.
 
 Useful development targets include `make check`, `make debug`, `make release`,
 `make asan`, `make format`, and `make clean`. Run `make help` for the complete

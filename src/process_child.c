@@ -134,9 +134,16 @@ void run_process_child(struct process_request request,
 
   dp_close(files.terminal_master);
   dp_close(files.hook_gate[1]);
-  /* The parent writes our ID maps once the user namespace exists. */
+  /*
+   * The OOM score is written first. Once we become the namespace's root our
+   * kernel uid changes, the process stops being dumpable, and
+   * /proc/self/oom_score_adj is then owned by the host's root and refuses us.
+   */
   error = ERROR_NONE;
-  if (settings.namespaces & DP_NAMESPACE_USER) {
+  if (settings.oom_score_adj_configured)
+    error = dp_set_oom_score_adj(settings.oom_score_adj);
+  /* The parent writes our ID maps once the user namespace exists. */
+  if (!error && (settings.namespaces & DP_NAMESPACE_USER)) {
     error = pause_for_parent(files, DP_PAUSE_USER_MAPS, &host_pid);
     if (!error)
       error = dp_become_namespace_root();
@@ -147,8 +154,6 @@ void run_process_child(struct process_request request,
     error = dp_enter_namespaces(settings.namespaces);
   if (!error)
     error = dp_set_hostname(settings.hostname);
-  if (!error && settings.oom_score_adj_configured)
-    error = dp_set_oom_score_adj(settings.oom_score_adj);
   if (error)
     dp_abort_child(files.errors[1], child_error(error));
   if (settings.namespaces & DP_NAMESPACE_MOUNT) {

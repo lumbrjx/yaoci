@@ -53,7 +53,7 @@ TEST_OBJ     := $(TEST_SRC:%.c=$(OBJ_DIR)/%.o)
 DEPS         := $(APP_OBJ:.o=.d) $(TEST_OBJ:.o=.d)
 
 .DEFAULT_GOAL := build
-.PHONY: all build run test unit-test rootfs-test docker-runtime-setup docker-runtime-restore docker-test check check-boundaries clean debug release asan format lint help
+.PHONY: all build run test unit-test rootfs-test real-root-test docker-runtime-setup docker-runtime-restore docker-test docker-userns-test check check-boundaries clean debug release asan format lint help
 
 ifeq ($(strip $(OCISPEC_LIBS)),)
 $(error libocispec is required. Install it so that 'pkg-config --libs ocispec' succeeds, or set OCISPEC_CFLAGS and LDLIBS explicitly.)
@@ -87,8 +87,42 @@ $(OBJ_DIR)/%.o: %.c
 run: $(BIN)
 	$(BIN)
 
-test unit-test: $(TEST_BIN)
+unit-test: $(TEST_BIN)
 	$(TEST_BIN)
+
+# The whole suite as real root: PID/cgroup joins, RT scheduling and the
+# 0->100000 ID mapping, which a user namespace cannot exercise. Needs sudo.
+real-root-test: $(TEST_BIN)
+	sudo $(TEST_BIN)
+
+# Everything, in order: syntax + boundary + unit + user-namespace tests (the
+# same as `make check`), the suite as real root, then both Docker lifecycles.
+# It needs sudo and edits and restores /etc/docker/daemon.json, so the owner
+# runs it. Every stage runs even if an earlier one fails, and Docker is
+# restored after each. The final summary and exit status cover all stages.
+# Colors appear only on a terminal; set NO_COLOR=1 to turn them off.
+test:
+	@failed=; \
+	if test -t 1 && test -z "$${NO_COLOR:-}"; then \
+	  green=$$(printf '\033[1;32m'); red=$$(printf '\033[1;31m'); \
+	  blue=$$(printf '\033[1;34m'); reset=$$(printf '\033[0m'); \
+	else \
+	  green=; red=; blue=; reset=; \
+	fi; \
+	for stage in check real-root-test docker-test docker-userns-test; do \
+	  echo "$${blue}=== make $$stage ===$${reset}"; \
+	  if $(MAKE) --no-print-directory $$stage; then \
+	    echo "$${green}=== $$stage: PASS ===$${reset}"; \
+	  else \
+	    echo "$${red}=== $$stage: FAIL ===$${reset}"; \
+	    failed="$$failed $$stage"; \
+	  fi; \
+	done; \
+	if test -n "$$failed"; then \
+	  echo "$${red}yaoci: failed stages:$$failed$${reset}" >&2; \
+	  exit 1; \
+	fi; \
+	echo "$${green}yaoci: all test stages passed$${reset}"
 
 # Exercise privileged rootfs assertions in an isolated user namespace when
 # supported by the host kernel. The ordinary test suite remains rootless.
@@ -161,6 +195,13 @@ docker-runtime-restore:
 	sudo systemctl restart docker; \
 	rm -f "$$absent"; \
 	sudo rm -f "$$backup"
+
+# A Docker lifecycle under `userns-remap`: Docker hands yaoci a user namespace with ID
+# mappings, and the script checks them from inside and outside the container.
+docker-userns-test: $(BIN)
+	DOCKER='$(DOCKER)' DOCKER_IMAGE='$(DOCKER_IMAGE)' \
+	  DOCKER_DAEMON_CONFIG='$(DOCKER_DAEMON_CONFIG)' \
+	  sh scripts/docker-userns-test.sh
 
 # Require a complete Docker lifecycle through yaoci. The image-only BusyBox
 # path proves that the command ran inside the bundle rootfs rather than on the
@@ -335,7 +376,7 @@ docker-test: docker-runtime-setup
 	sudo cat "$$capture"; \
 	echo 'yaoci: Docker integration test passed'
 
-check: lint check-boundaries test rootfs-test
+check: lint check-boundaries unit-test rootfs-test
 
 check-boundaries:
 	sh scripts/check-dp-boundary.sh
@@ -353,7 +394,7 @@ release:
 
 asan:
 	$(MAKE) clean
-	$(MAKE) test CFLAGS='-std=c11 -Wall -Wextra -Wpedantic -Werror -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer' LDFLAGS='-fsanitize=address,undefined'
+	$(MAKE) unit-test CFLAGS='-std=c11 -Wall -Wextra -Wpedantic -Werror -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer' LDFLAGS='-fsanitize=address,undefined'
 
 format:
 	clang-format -i $(APP_SRC) $(TEST_SRC) $(wildcard include/$(PROJECT)/*.h)
@@ -367,13 +408,16 @@ help:
 	  'Targets:' \
 	  '  build       Build the yaoci executable (default).' \
 	  '  run         Build and run the executable.' \
-	  '  test        Build and run unit tests.' \
+	  '  test        Run everything: check, real-root-test, docker-test, docker-userns-test (needs sudo).' \
+	  '  unit-test   Build and run the unit tests unprivileged.' \
+	  '  real-root-test Run the unit tests as real root (sudo).' \
+	  '  docker-userns-test Docker lifecycle with userns-remap (needs sudo).' \
 	  '  rootfs-test Verify chroot isolation in a disposable user namespace.' \
 	  '  docker-test Require a complete Docker lifecycle through yaoci.' \
 	  '  docker-runtime-setup Register built yaoci with Docker for manual testing.' \
 	  '  docker-runtime-restore Restore Docker configuration saved by setup.' \
 	  '  docker-test always restores Docker and prints its captured runtime calls.' \
-	  '  check       Run syntax checks and unit tests.' \
+	  '  check       Run syntax, boundary, unit and user-namespace tests (no sudo).' \
 	  '  check-boundaries Reject raw platform calls outside dp modules.' \
 	  '  debug       Clean and build with debug flags.' \
 	  '  release     Clean and build an optimized release.' \
