@@ -19,9 +19,10 @@ static struct dp_child_report mount_report(struct dp_mount_result mounted) {
   return report;
 }
 
-/** Report one error code without additional system context. */
+/** Report one error code, with the detail its failing step recorded if any. */
 static struct dp_child_report child_error(enum error_code error) {
-  return (struct dp_child_report){.error = error};
+  return (struct dp_child_report){.error = error,
+                                  .detail = dp_take_failure(error)};
 }
 
 /** Apply configured supplementary groups, GID, and UID. */

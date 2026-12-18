@@ -1530,6 +1530,34 @@ static void test_runtime_detailed_error(void)
     assert(unlink(path) == 0);
 }
 
+/** A failing step's errno, operation and subject reach the child report. */
+static void test_failure_note(void)
+{
+    struct error_detail detail;
+
+    /* The note is kept for its code, with the errno of the failing call. */
+    errno = EACCES;
+    assert(dp_record_failure(ERROR_PROCESS_OOM_SCORE, "open", "/proc/x") ==
+           ERROR_PROCESS_OOM_SCORE);
+    assert(errno == EACCES);
+    detail = dp_take_failure(ERROR_PROCESS_OOM_SCORE);
+    assert(detail.system_errno == EACCES);
+    assert(strcmp(detail.operation, "open") == 0);
+    assert(strcmp(detail.subject, "/proc/x") == 0);
+
+    /* Taking clears it, so a later error cannot reuse it. */
+    detail = dp_take_failure(ERROR_PROCESS_OOM_SCORE);
+    assert(detail.system_errno == 0 && detail.operation[0] == '\0');
+
+    /* A note recorded for one code never attaches to another. */
+    errno = EPERM;
+    dp_record_failure(ERROR_PROCESS_OOM_SCORE, "write", "/proc/x");
+    detail = dp_take_failure(ERROR_MOUNT_APPLY);
+    assert(detail.operation[0] == '\0');
+    detail = dp_take_failure(ERROR_PROCESS_OOM_SCORE);
+    assert(detail.operation[0] == '\0');
+}
+
 static void test_runtime_json_log(void)
 {
     char path[] = "/tmp/yaoci-runtime-json.XXXXXX";
@@ -1873,6 +1901,7 @@ void test_basic_suite(void)
     test_data_plane_appends_complete_text();
     test_runtime_text_log();
     test_runtime_detailed_error();
+    test_failure_note();
     test_runtime_json_log();
     test_runtime_log_rejects_unknown_format();
     test_pid_file_transaction();

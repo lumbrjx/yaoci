@@ -86,8 +86,7 @@ static enum error_code prepare_execution_fds(unsigned preserve_fds) {
     int descriptor = STDERR_FILENO + 1 + (int)index;
     int flags = fcntl(descriptor, F_GETFD);
 
-    if (flags == -1 ||
-        fcntl(descriptor, F_SETFD, flags & ~FD_CLOEXEC) == -1)
+    if (flags == -1 || fcntl(descriptor, F_SETFD, flags & ~FD_CLOEXEC) == -1)
       return ERROR_PROCESS_FDS;
   }
   return ERROR_NONE;
@@ -176,6 +175,7 @@ enum error_code dp_validate_oom_score_adj(int adjustment) {
 }
 
 enum error_code dp_set_oom_score_adj(int adjustment) {
+  static const char file[] = "/proc/self/oom_score_adj";
   char value[16];
   int descriptor;
   int length;
@@ -187,15 +187,16 @@ enum error_code dp_set_oom_score_adj(int adjustment) {
   length = snprintf(value, sizeof(value), "%d", adjustment);
   if (length < 0 || (size_t)length >= sizeof(value))
     return ERROR_PROCESS_OOM_SCORE_CONFIG;
-  descriptor =
-      open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+  descriptor = open(file, O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
   if (descriptor == -1)
-    return ERROR_PROCESS_OOM_SCORE;
+    return dp_record_failure(ERROR_PROCESS_OOM_SCORE, "open", file);
+  /* A short write sets no errno, so drop any old value before writing. */
+  errno = 0;
   written = dp_write(descriptor, value, (size_t)length);
   if (written.error || written.size != (size_t)length)
-    error = ERROR_PROCESS_OOM_SCORE;
+    error = dp_record_failure(ERROR_PROCESS_OOM_SCORE, "write", file);
   if (close(descriptor) == -1 && !error)
-    error = ERROR_PROCESS_OOM_SCORE;
+    error = dp_record_failure(ERROR_PROCESS_OOM_SCORE, "close", file);
   return error;
 }
 
@@ -236,4 +237,36 @@ _Noreturn void dp_abort_child(int error_descriptor,
                               struct dp_child_report report) {
   dp_write(error_descriptor, &report, sizeof(report));
   _exit(EXIT_FAILURE);
+}
+
+/** The one saved failure note. */
+static struct {
+  enum error_code code;
+  struct error_detail detail;
+} failure_note;
+
+enum error_code dp_record_failure(enum error_code code, const char *operation,
+                                  const char *subject) {
+  int kept_errno = errno;
+
+  failure_note.code = code;
+  failure_note.detail = (struct error_detail){.system_errno = kept_errno};
+  if (operation != NULL)
+    snprintf(failure_note.detail.operation,
+             sizeof(failure_note.detail.operation), "%s", operation);
+  if (subject != NULL)
+    snprintf(failure_note.detail.subject, sizeof(failure_note.detail.subject),
+             "%s", subject);
+  errno = kept_errno;
+  return code;
+}
+
+struct error_detail dp_take_failure(enum error_code code) {
+  struct error_detail detail = {0};
+
+  if (code != ERROR_NONE && failure_note.code == code)
+    detail = failure_note.detail;
+  failure_note.code = ERROR_NONE;
+  failure_note.detail = (struct error_detail){0};
+  return detail;
 }

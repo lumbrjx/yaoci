@@ -237,7 +237,8 @@ struct dp_stream_result dp_open_config(const char *bundle);
 /** Close a configuration stream after parsing. */
 enum error_code dp_close_config(FILE *stream);
 
-/** Canonical absolute form of a bundle path, so later commands can reload it. */
+/** Canonical absolute form of a bundle path, so later commands can reload it.
+ */
 struct dp_path_result dp_canonical_path(const char *path);
 
 /** Resolve a configured root path and enforce relative bundle containment. */
@@ -302,24 +303,20 @@ enum error_code dp_cgroup_set_task_limit(struct dp_cgroup cgroup,
                                          int64_t limit);
 
 /** Apply hard, reservation, and swap memory limits to a cgroup. */
-enum error_code
-dp_cgroup_set_memory(struct dp_cgroup cgroup,
-                     const struct cgroup_resources *resources);
+enum error_code dp_cgroup_set_memory(struct dp_cgroup cgroup,
+                                     const struct cgroup_resources *resources);
 
 /** Apply cgroup-v2 CPU bandwidth, weight, idle, and placement controls. */
-enum error_code
-dp_cgroup_set_cpu(struct dp_cgroup cgroup,
-                  const struct cgroup_resources *resources);
+enum error_code dp_cgroup_set_cpu(struct dp_cgroup cgroup,
+                                  const struct cgroup_resources *resources);
 
 /** Apply cgroup-v2 block-device weights and throughput limits. */
-enum error_code
-dp_cgroup_set_io(struct dp_cgroup cgroup,
-                 const struct cgroup_resources *resources);
+enum error_code dp_cgroup_set_io(struct dp_cgroup cgroup,
+                                 const struct cgroup_resources *resources);
 
 /** Attach the ordered cgroup-v2 device-access policy. */
-enum error_code
-dp_cgroup_set_devices(struct dp_cgroup cgroup,
-                      const struct cgroup_resources *resources);
+enum error_code dp_cgroup_set_devices(struct dp_cgroup cgroup,
+                                      const struct cgroup_resources *resources);
 
 /** Move a process into a prepared cgroup and verify its membership. */
 enum error_code dp_cgroup_join(struct dp_cgroup cgroup, pid_t process);
@@ -329,7 +326,7 @@ enum error_code dp_cgroup_has_process(struct dp_cgroup cgroup, pid_t process);
 
 /** Wait briefly for a process to appear in an open cgroup. */
 enum error_code dp_cgroup_wait_process(struct dp_cgroup cgroup, pid_t process,
-                                      unsigned timeout_ms);
+                                       unsigned timeout_ms);
 
 /** Remove an empty cgroup path below a trusted hierarchy root. */
 enum error_code dp_cgroup_remove(const char *root, const char *path);
@@ -342,10 +339,12 @@ enum error_code dp_cgroup_remove(const char *root, const char *path);
 enum error_code dp_cgroup_wait_empty(const char *root, const char *path,
                                      unsigned timeout_ms);
 
-/** Remove a cgroup and its nested cgroups, deepest first. Missing is success. */
+/** Remove a cgroup and its nested cgroups, deepest first. Missing is success.
+ */
 enum error_code dp_cgroup_remove_tree(const char *root, const char *path);
 
-/** Signal a subtree via cgroup.kill when available or stable process handles. */
+/** Signal a subtree via cgroup.kill when available or stable process handles.
+ */
 enum error_code dp_cgroup_signal_tree(const char *root, const char *path,
                                       int signal);
 
@@ -353,10 +352,9 @@ enum error_code dp_cgroup_signal_tree(const char *root, const char *path,
 void dp_cgroup_close(struct dp_cgroup cgroup);
 
 /** Create a delegated transient scope and resolve its cgroup-v2 path. */
-struct dp_systemd_scope dp_systemd_scope_start(const char *unit,
-                                               const char *slice,
-                                               pid_t process,
-                                               const struct cgroup_resources *resources);
+struct dp_systemd_scope
+dp_systemd_scope_start(const char *unit, const char *slice, pid_t process,
+                       const struct cgroup_resources *resources);
 
 /** Stop and collect a transient scope previously created by YAOCI. */
 enum error_code dp_systemd_scope_stop(const char *unit);
@@ -416,8 +414,9 @@ struct dp_process_handle dp_open_process(pid_t process, uint64_t started_at);
  * Report whether the handle's process is the init of its own PID namespace,
  * so killing it kills every process inside that namespace.
  */
-enum error_code dp_process_owns_pid_namespace(const struct dp_process_handle *handle,
-                                              bool *owns);
+enum error_code
+dp_process_owns_pid_namespace(const struct dp_process_handle *handle,
+                              bool *owns);
 
 /** Close a handle's descriptor and mark it unusable. */
 void dp_close_process(struct dp_process_handle *handle);
@@ -447,8 +446,7 @@ struct dp_wait_result dp_wait(pid_t process, bool include_stopped,
                               unsigned timeout_ms);
 
 /** Wait for a child to report CREATE readiness or a detailed failure. */
-struct dp_child_report dp_wait_child_ready(int descriptor,
-                                           unsigned timeout_ms);
+struct dp_child_report dp_wait_child_ready(int descriptor, unsigned timeout_ms);
 
 /** Read the kernel identity and zombie state for one process. */
 struct dp_process_info dp_inspect_process(pid_t process);
@@ -492,16 +490,17 @@ enum error_code dp_set_oom_score_adj(int adjustment);
 enum error_code dp_set_no_new_privileges(bool enabled);
 
 /** Check capability names and relationships without changing credentials. */
-enum error_code dp_validate_capabilities(
-    const struct process_capabilities *capabilities);
+enum error_code
+dp_validate_capabilities(const struct process_capabilities *capabilities);
 
-/** Drop unwanted bounding capabilities and preserve sets across a UID change. */
-enum error_code dp_prepare_capabilities(
-    const struct process_capabilities *capabilities);
+/** Drop unwanted bounding capabilities and preserve sets across a UID change.
+ */
+enum error_code
+dp_prepare_capabilities(const struct process_capabilities *capabilities);
 
 /** Install capability sets after changing UID and before program execution. */
-enum error_code dp_set_capabilities(
-    const struct process_capabilities *capabilities);
+enum error_code
+dp_set_capabilities(const struct process_capabilities *capabilities);
 
 /** Validate a syscall-filter policy without installing it. */
 enum error_code dp_validate_seccomp(const struct seccomp_settings *settings);
@@ -516,13 +515,34 @@ enum error_code dp_attach_terminal(int slave);
 enum error_code dp_execute(char **arguments, char **environment,
                            unsigned preserve_fds);
 
+/**
+ * Remember why a step failed: the current errno, the operation ("open",
+ * "write") and its subject (a path). Returns code, so a failing step can
+ * write `return dp_record_failure(CODE, "open", path);`. There is one note per
+ * process and a new one replaces the old.
+ */
+enum error_code dp_record_failure(enum error_code code, const char *operation,
+                                  const char *subject);
+
+/**
+ * Hand back, and clear, the note recorded for code. Returns an empty detail
+ * when no note exists or it was recorded for another code, so a stale note
+ * never attaches to the wrong error. The child sends this detail to the
+ * parent in its report, and the command prints it after the error message.
+ */
+struct error_detail dp_take_failure(enum error_code code);
+
 /** Report a child setup error and terminate without inherited cleanup. */
 _Noreturn void dp_abort_child(int error_descriptor,
                               struct dp_child_report report);
 
 /**
- * Write the uid_map and gid_map of a child that has just created its user
- * namespace. An unprivileged caller must deny setgroups first, so it does.
+ * Give a new user namespace its ID maps. The kernel treats every ID in it as
+ * unmapped (65534) until its uid_map and gid_map are written, and only a
+ * process outside the namespace may write them. So the child pauses after
+ * creating the namespace, the parent calls this with the child's PID, and the
+ * child then continues as the namespace's root (dp_become_namespace_root).
+ * An unprivileged caller must write "deny" to setgroups first, so it does.
  */
 enum error_code dp_write_id_maps(pid_t child, const struct id_mapping *uids,
                                  size_t uid_count,
@@ -558,18 +578,19 @@ struct dp_pid_result dp_fork_joined(const struct namespace_join *joins,
                                     size_t count);
 
 /** Validate an OCI scheduler policy, priority, flags, and deadline values. */
-enum error_code dp_validate_scheduler(const struct scheduler_settings *settings);
+enum error_code
+dp_validate_scheduler(const struct scheduler_settings *settings);
 
 /** Apply the scheduler settings to the calling process. */
 enum error_code dp_apply_scheduler(const struct scheduler_settings *settings);
 
 /** Validate an OCI I/O priority class and level. */
-enum error_code dp_validate_io_priority(
-    const struct io_priority_settings *settings);
+enum error_code
+dp_validate_io_priority(const struct io_priority_settings *settings);
 
 /** Apply the I/O priority to the calling process. */
-enum error_code dp_apply_io_priority(
-    const struct io_priority_settings *settings);
+enum error_code
+dp_apply_io_priority(const struct io_priority_settings *settings);
 
 /** Validate that a umask fits the permission bits. */
 enum error_code dp_validate_umask(unsigned mask);
@@ -581,9 +602,8 @@ enum error_code dp_set_umask(unsigned mask);
 enum error_code dp_set_hostname(const char *hostname);
 
 /** Apply ordered mounts and identify the exact failed operation. */
-struct dp_mount_result dp_apply_mounts(int root,
-                                       const struct mount_settings *mounts,
-                                       size_t count);
+struct dp_mount_result
+dp_apply_mounts(int root, const struct mount_settings *mounts, size_t count);
 
 /**
  * Run one lifecycle hook: execve its absolute path with the configured argv
@@ -591,10 +611,11 @@ struct dp_mount_result dp_apply_mounts(int root,
  * A non-zero exit or signal is ERROR_HOOK_FAILED; exceeding the timeout (the
  * default is 30 seconds) kills the hook and gives ERROR_HOOK_TIMEOUT.
  */
-enum error_code dp_run_hook(const struct hook_settings *hook,
-                            const char *input, size_t size);
+enum error_code dp_run_hook(const struct hook_settings *hook, const char *input,
+                            size_t size);
 
-/** Fail with ERROR_KERNEL_UNSUPPORTED when openat2 or mount_setattr is missing. */
+/** Fail with ERROR_KERNEL_UNSUPPORTED when openat2 or mount_setattr is missing.
+ */
 enum error_code dp_check_kernel_support(void);
 
 /** Create the standard character devices required in the mounted rootfs. */
