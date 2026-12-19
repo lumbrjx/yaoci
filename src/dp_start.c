@@ -51,9 +51,12 @@ static enum error_code wait_for_execution(int descriptor,
     return ERROR_PROCESS_START;
   if (received.size == 0)
     return ERROR_NONE;
-  return received.size == sizeof(reported) && reported.error != ERROR_NONE
-             ? reported.error
-             : ERROR_PROCESS_START;
+  if (received.size != sizeof(reported) || reported.error == ERROR_NONE)
+    return ERROR_PROCESS_START;
+  /* Keep the child's errno, operation and path for the START command. */
+  errno = reported.detail.system_errno;
+  return dp_record_failure(reported.error, reported.detail.operation,
+                           reported.detail.subject);
 }
 
 enum error_code dp_resume_process(const struct dp_process_handle *handle,

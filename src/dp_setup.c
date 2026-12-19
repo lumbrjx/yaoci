@@ -81,13 +81,13 @@ static enum error_code prepare_execution_fds(unsigned preserve_fds) {
   unsigned index;
 
   if (close_range(STDERR_FILENO + 1, ~0U, CLOSE_RANGE_CLOEXEC) == -1)
-    return ERROR_PROCESS_FDS;
+    return dp_record_failure(ERROR_PROCESS_FDS, "close_range", NULL);
   for (index = 0; index < preserve_fds; index++) {
     int descriptor = STDERR_FILENO + 1 + (int)index;
     int flags = fcntl(descriptor, F_GETFD);
 
     if (flags == -1 || fcntl(descriptor, F_SETFD, flags & ~FD_CLOEXEC) == -1)
-      return ERROR_PROCESS_FDS;
+      return dp_record_failure(ERROR_PROCESS_FDS, "fcntl", NULL);
   }
   return ERROR_NONE;
 }
@@ -162,10 +162,12 @@ enum error_code dp_set_user(uid_t uid, gid_t gid, const gid_t *groups,
   if (group_count != 0 && groups == NULL)
     return ERROR_INVALID_ARGUMENT;
   if (setgroups(group_count, groups) == -1)
-    return ERROR_PROCESS_GROUPS;
+    return dp_record_failure(ERROR_PROCESS_GROUPS, "setgroups", NULL);
   if (setgid(gid) == -1)
-    return ERROR_PROCESS_GID;
-  return setuid(uid) == 0 ? ERROR_NONE : ERROR_PROCESS_UID;
+    return dp_record_failure(ERROR_PROCESS_GID, "setgid", NULL);
+  if (setuid(uid) == -1)
+    return dp_record_failure(ERROR_PROCESS_UID, "setuid", NULL);
+  return ERROR_NONE;
 }
 
 enum error_code dp_validate_oom_score_adj(int adjustment) {
@@ -206,15 +208,17 @@ enum error_code dp_attach_terminal(int slave) {
 
   if (slave < 0)
     return ERROR_INVALID_ARGUMENT;
-  if (setsid() == -1 || ioctl(slave, TIOCSCTTY, 0) == -1)
-    error = ERROR_PROCESS_IO;
+  if (setsid() == -1)
+    error = dp_record_failure(ERROR_PROCESS_IO, "setsid", NULL);
+  else if (ioctl(slave, TIOCSCTTY, 0) == -1)
+    error = dp_record_failure(ERROR_PROCESS_IO, "ioctl", "TIOCSCTTY");
   for (descriptor = STDIN_FILENO; !error && descriptor <= STDERR_FILENO;
        descriptor++) {
     if (dup2(slave, descriptor) == -1)
-      error = ERROR_PROCESS_IO;
+      error = dp_record_failure(ERROR_PROCESS_IO, "dup2", NULL);
   }
   if (slave > STDERR_FILENO && close(slave) == -1 && !error)
-    error = ERROR_PROCESS_IO;
+    error = dp_record_failure(ERROR_PROCESS_IO, "close", NULL);
   return error;
 }
 
@@ -230,7 +234,7 @@ enum error_code dp_execute(char **arguments, char **environment,
     return error;
   environ = environment == NULL ? empty_environment : environment;
   execvp(arguments[0], arguments);
-  return ERROR_PROCESS_START;
+  return dp_record_failure(ERROR_PROCESS_START, "execvp", arguments[0]);
 }
 
 _Noreturn void dp_abort_child(int error_descriptor,

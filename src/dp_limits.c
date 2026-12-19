@@ -65,7 +65,8 @@ enum error_code dp_set_limits(const struct process_limit *limits, size_t count) 
                            .rlim_max = (rlim_t)limits[index].hard};
 
     if (setrlimit(limit_resource(limits[index].name), &value) == -1)
-      return ERROR_PROCESS_LIMIT;
+      return dp_record_failure(ERROR_PROCESS_LIMIT, "setrlimit",
+                               limits[index].name);
   }
   return ERROR_NONE;
 }
@@ -73,7 +74,8 @@ enum error_code dp_set_limits(const struct process_limit *limits, size_t count) 
 enum error_code dp_set_no_new_privileges(bool enabled) {
   if (!enabled)
     return ERROR_NONE;
-  return prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
-             ? ERROR_NONE
-             : ERROR_PROCESS_PRIVILEGES;
+  if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == -1)
+    return dp_record_failure(ERROR_PROCESS_PRIVILEGES, "prctl",
+                             "PR_SET_NO_NEW_PRIVS");
+  return ERROR_NONE;
 }

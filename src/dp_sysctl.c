@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <linux/magic.h>
@@ -107,6 +108,7 @@ static int open_sysctl_root(int root) {
   if (fstatfs(descriptor, &filesystem) == -1 ||
       filesystem.f_type != PROC_SUPER_MAGIC) {
     close(descriptor);
+    errno = ENODEV;
     return -1;
   }
   return descriptor;
@@ -130,12 +132,13 @@ static enum error_code write_sysctl(int directory, const char *name,
   path[index] = '\0';
   descriptor = (int)syscall(SYS_openat2, directory, path, &how, sizeof(how));
   if (descriptor == -1)
-    return ERROR_SYSCTL_APPLY;
+    return dp_record_failure(ERROR_SYSCTL_APPLY, "open", name);
+  errno = 0;
   written = dp_write(descriptor, value, length);
   if (written.error || written.size != length)
-    error = ERROR_SYSCTL_APPLY;
+    error = dp_record_failure(ERROR_SYSCTL_APPLY, "write", name);
   if (close(descriptor) == -1 && !error)
-    error = ERROR_SYSCTL_APPLY;
+    error = dp_record_failure(ERROR_SYSCTL_APPLY, "close", name);
   return error;
 }
 
@@ -151,10 +154,10 @@ enum error_code dp_apply_sysctls(int root, char *const *names,
     return ERROR_INVALID_ARGUMENT;
   directory = open_sysctl_root(root);
   if (directory == -1)
-    return ERROR_SYSCTL_APPLY;
+    return dp_record_failure(ERROR_SYSCTL_APPLY, "open", "/proc/sys");
   for (index = 0; !error && index < count; index++)
     error = write_sysctl(directory, names[index], values[index]);
   if (close(directory) == -1 && !error)
-    error = ERROR_SYSCTL_APPLY;
+    error = dp_record_failure(ERROR_SYSCTL_APPLY, "close", "/proc/sys");
   return error;
 }

@@ -112,18 +112,28 @@ static enum error_code set_bounding(uint64_t requested) {
 
     if (present == -1 && errno == EINVAL) {
       if ((requested >> number) != 0)
-        return ERROR_PROCESS_CAPABILITIES;
+        return dp_record_failure(ERROR_PROCESS_CAPABILITIES,
+                                 "PR_CAPBSET_READ", "unknown capability");
       return ERROR_NONE;
     }
-    if (present == -1 || (present == 0 && (requested & (UINT64_C(1) << number))))
-      return ERROR_PROCESS_CAPABILITIES;
+    if (present == -1)
+      return dp_record_failure(ERROR_PROCESS_CAPABILITIES, "prctl",
+                               "PR_CAPBSET_READ");
+    if (present == 0 && (requested & (UINT64_C(1) << number))) {
+      /* A capability cannot be granted once the bounding set lost it. */
+      errno = EPERM;
+      return dp_record_failure(ERROR_PROCESS_CAPABILITIES, "bounding set",
+                               "capability already dropped");
+    }
     if (present != 0 && !(requested & (UINT64_C(1) << number)) &&
         prctl(PR_CAPBSET_DROP, number, 0, 0, 0) == -1)
-      return ERROR_PROCESS_CAPABILITIES;
+      return dp_record_failure(ERROR_PROCESS_CAPABILITIES, "prctl",
+                               "PR_CAPBSET_DROP");
   }
-  return prctl(PR_CAPBSET_READ, 64, 0, 0, 0) == -1 && errno == EINVAL
-             ? ERROR_NONE
-             : ERROR_PROCESS_CAPABILITIES;
+  if (prctl(PR_CAPBSET_READ, 64, 0, 0, 0) == -1 && errno == EINVAL)
+    return ERROR_NONE;
+  return dp_record_failure(ERROR_PROCESS_CAPABILITIES, "prctl",
+                           "PR_CAPBSET_READ");
 }
 
 enum error_code dp_prepare_capabilities(
@@ -136,9 +146,10 @@ enum error_code dp_prepare_capabilities(
   error = set_bounding(masks.bounding);
   if (error)
     return error;
-  return prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) == 0
-             ? ERROR_NONE
-             : ERROR_PROCESS_CAPABILITIES;
+  if (prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) == -1)
+    return dp_record_failure(ERROR_PROCESS_CAPABILITIES, "prctl",
+                             "PR_SET_KEEPCAPS");
+  return ERROR_NONE;
 }
 
 /** Install the permitted, effective, and inheritable kernel sets. */
@@ -153,9 +164,9 @@ static enum error_code set_current_sets(struct capability_masks masks) {
   data[1].effective = (uint32_t)(masks.effective >> 32);
   data[0].inheritable = (uint32_t)masks.inheritable;
   data[1].inheritable = (uint32_t)(masks.inheritable >> 32);
-  return syscall(SYS_capset, &header, data) == 0
-             ? ERROR_NONE
-             : ERROR_PROCESS_CAPABILITIES;
+  if (syscall(SYS_capset, &header, data) == -1)
+    return dp_record_failure(ERROR_PROCESS_CAPABILITIES, "capset", NULL);
+  return ERROR_NONE;
 }
 
 /** Raise requested ambient capabilities after installing their prerequisites. */
@@ -165,7 +176,8 @@ static enum error_code set_ambient(uint64_t requested) {
   for (number = 0; number < 64; number++) {
     if ((requested & (UINT64_C(1) << number)) != 0 &&
         prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, number, 0, 0) == -1)
-      return ERROR_PROCESS_CAPABILITIES;
+      return dp_record_failure(ERROR_PROCESS_CAPABILITIES, "prctl",
+                               "PR_CAP_AMBIENT_RAISE");
   }
   return ERROR_NONE;
 }
@@ -177,9 +189,12 @@ enum error_code dp_set_capabilities(
 
   if (error || !capabilities->configured)
     return error;
-  if (prctl(PR_SET_KEEPCAPS, 0, 0, 0, 0) == -1 ||
-      prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) == -1)
-    return ERROR_PROCESS_CAPABILITIES;
+  if (prctl(PR_SET_KEEPCAPS, 0, 0, 0, 0) == -1)
+    return dp_record_failure(ERROR_PROCESS_CAPABILITIES, "prctl",
+                             "PR_SET_KEEPCAPS");
+  if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) == -1)
+    return dp_record_failure(ERROR_PROCESS_CAPABILITIES, "prctl",
+                             "PR_CAP_AMBIENT_CLEAR_ALL");
   error = set_current_sets(masks);
   return error ? error : set_ambient(masks.ambient);
 }

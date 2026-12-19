@@ -1,5 +1,6 @@
 #include "cmd_support.h"
 #include "hooks.h"
+#include "yaoci/dp.h"
 #include "yaoci/oci_config.h"
 #include "output.h"
 #include "state.h"
@@ -7,6 +8,8 @@
 
 /** Stop a failed start and synchronize its final lifecycle state. */
 static int cancel_start(struct state_session *session, enum error_code error) {
+  /* Take the reason first: the cleanup below must not disturb it. */
+  struct error_detail detail = dp_take_failure(error);
   enum error_code cleanup = terminate_process(session->state.process);
   enum error_code saved = ERROR_NONE;
 
@@ -17,7 +20,7 @@ static int cancel_start(struct state_session *session, enum error_code error) {
   if (saved)
     print_command_error("start state", saved);
   close_state(session);
-  return fail_command("start", error);
+  return fail_command_detail("start", error, detail);
 }
 
 int cmd_start(const struct global_options *global,

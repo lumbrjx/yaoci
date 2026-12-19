@@ -793,6 +793,7 @@ static void test_process_reports_execution_failure(void)
         .arguments = arguments, .directory = "/"};
     struct process_request request = {.settings = settings, .rootfs = "/"};
     struct process_result created;
+    struct error_detail detail;
 
     if (geteuid() != 0)
         return;
@@ -801,7 +802,42 @@ static void test_process_reports_execution_failure(void)
     assert(created.execution_channel >= 0);
     assert(start_process(created.process, created.execution_channel) ==
            ERROR_PROCESS_START);
+    /* START can say which program failed to run and why. */
+    detail = dp_take_failure(ERROR_PROCESS_START);
+    assert(strcmp(detail.operation, "execvp") == 0);
+    assert(strcmp(detail.subject, arguments[0]) == 0);
+    assert(detail.system_errno == ENOENT);
     assert(terminate_process(created.process) == ERROR_NONE);
+}
+
+/** A failing child setup step reaches CREATE with its operation and errno. */
+static void test_process_reports_setup_failure_detail(void)
+{
+    char *arguments[] = {"/not-started", NULL};
+    struct rlimit current;
+    struct process_settings settings = {
+        .arguments = arguments, .directory = "/", .limit_count = 1};
+    struct process_request request = {.settings = settings, .rootfs = "/"};
+    struct process_result created;
+
+    if (geteuid() != 0)
+        return;
+    assert(getrlimit(RLIMIT_NOFILE, &current) == 0);
+    if (current.rlim_max == RLIM_INFINITY)
+        return;
+    /* Raising the hard limit needs CAP_SYS_RESOURCE in the initial namespace. */
+    request.settings.limits[0] = (struct process_limit){
+        "RLIMIT_NOFILE", current.rlim_max + 1, current.rlim_max + 1};
+    created = create_process(request);
+    if (created.error == ERROR_NONE) {
+        /* Real root may raise it; nothing failed, so nothing to check. */
+        assert(terminate_process(created.process) == ERROR_NONE);
+        return;
+    }
+    assert(created.error == ERROR_PROCESS_LIMIT);
+    assert(strcmp(created.detail.operation, "setrlimit") == 0);
+    assert(strcmp(created.detail.subject, "RLIMIT_NOFILE") == 0);
+    assert(created.detail.system_errno == EPERM);
 }
 
 static void test_pid_namespace_process_reaches_created_state(void)
@@ -2263,6 +2299,7 @@ void test_process_suite(void)
     test_process_applies_directory_and_environment();
     test_process_applies_user_and_groups();
     test_process_applies_limits_and_privileges();
+    test_process_reports_setup_failure_detail();
     test_process_applies_oom_score_adjustment();
     test_process_applies_capabilities();
     test_process_applies_nonroot_capabilities();

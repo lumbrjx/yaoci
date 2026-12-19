@@ -114,6 +114,8 @@ struct process_result confirm_process(struct process_request request,
     reported.error = reported.pause == DP_PAUSE_USER_MAPS
                          ? write_child_id_maps(request, handoff)
                          : run_runtime_hooks(request, handoff);
+    /* A failed parent step may have left a note, like a failed child step. */
+    reported.detail = dp_take_failure(reported.error);
     /* The child may then run its own createContainer hooks before reporting. */
     if (!reported.error)
       reported = dp_wait_child_ready(

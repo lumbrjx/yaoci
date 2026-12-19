@@ -133,9 +133,10 @@ enum error_code dp_apply_scheduler(const struct scheduler_settings *settings) {
   attributes.sched_runtime = settings->runtime;
   attributes.sched_deadline = settings->deadline;
   attributes.sched_period = settings->period;
-  return syscall(SYS_sched_setattr, 0, &attributes, 0) == 0
-             ? ERROR_NONE
-             : ERROR_PROCESS_SCHEDULER;
+  if (syscall(SYS_sched_setattr, 0, &attributes, 0) == -1)
+    return dp_record_failure(ERROR_PROCESS_SCHEDULER, "sched_setattr",
+                             settings->policy);
+  return ERROR_NONE;
 }
 
 /** Translate an OCI I/O class name, or return -1 when it is unknown. */
@@ -170,9 +171,10 @@ enum error_code dp_apply_io_priority(
     return error;
   value = (io_class_value(settings->class_name) << IOPRIO_CLASS_SHIFT) |
           settings->priority;
-  return syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0, value) == 0
-             ? ERROR_NONE
-             : ERROR_PROCESS_IOPRIO;
+  if (syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0, value) == -1)
+    return dp_record_failure(ERROR_PROCESS_IOPRIO, "ioprio_set",
+                             settings->class_name);
+  return ERROR_NONE;
 }
 
 enum error_code dp_validate_umask(unsigned mask) {

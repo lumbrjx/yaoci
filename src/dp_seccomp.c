@@ -212,6 +212,13 @@ enum error_code dp_validate_seccomp(const struct seccomp_settings *settings) {
   return ERROR_NONE;
 }
 
+/** Note a libseccomp failure; it returns -errno instead of setting errno. */
+static enum error_code seccomp_failure(int result, const char *operation,
+                                       const char *subject) {
+  errno = result < 0 ? -result : EINVAL;
+  return dp_record_failure(ERROR_SECCOMP_APPLY, operation, subject);
+}
+
 /** Add the explicitly configured architectures to a filter context. */
 static enum error_code add_architectures(scmp_filter_ctx filter,
                                          const struct seccomp_settings *settings) {
@@ -229,11 +236,15 @@ static enum error_code add_architectures(scmp_filter_ctx filter,
     }
     result = seccomp_arch_add(filter, token);
     if (result != 0 && result != -EEXIST)
-      return ERROR_SECCOMP_APPLY;
+      return seccomp_failure(result, "seccomp_arch_add",
+                             settings->architectures[index]);
   }
-  if (settings->architecture_count != 0 && !keep_native &&
-      seccomp_arch_remove(filter, native) != 0)
-    return ERROR_SECCOMP_APPLY;
+  if (settings->architecture_count != 0 && !keep_native) {
+    int result = seccomp_arch_remove(filter, native);
+
+    if (result != 0)
+      return seccomp_failure(result, "seccomp_arch_remove", NULL);
+  }
   return ERROR_NONE;
 }
 
@@ -245,6 +256,7 @@ static enum error_code apply_flags(scmp_filter_ctx filter,
   for (index = 0; index < settings->flag_count; index++) {
     const char *flag = settings->flags[index];
     enum scmp_filter_attr attribute;
+    int result;
 
     if (strcmp(flag, "SECCOMP_FILTER_FLAG_TSYNC") == 0)
       attribute = SCMP_FLTATR_CTL_TSYNC;
@@ -254,8 +266,9 @@ static enum error_code apply_flags(scmp_filter_ctx filter,
       attribute = SCMP_FLTATR_CTL_SSB;
     else
       attribute = SCMP_FLTATR_CTL_WAITKILL;
-    if (seccomp_attr_set(filter, attribute, 1) != 0)
-      return ERROR_SECCOMP_APPLY;
+    result = seccomp_attr_set(filter, attribute, 1);
+    if (result != 0)
+      return seccomp_failure(result, "seccomp_attr_set", flag);
   }
   return ERROR_NONE;
 }
@@ -277,11 +290,12 @@ static enum error_code add_rule(scmp_filter_ctx filter,
   }
   for (index = 0; index < rule->name_count; index++) {
     int syscall_number = seccomp_syscall_resolve_name(rule->names[index]);
+    int result = seccomp_rule_add_array(filter, rule_action, syscall_number,
+                                        (unsigned)rule->argument_count,
+                                        arguments);
 
-    if (seccomp_rule_add_array(filter, rule_action, syscall_number,
-                               (unsigned)rule->argument_count,
-                               arguments) != 0)
-      return ERROR_SECCOMP_APPLY;
+    if (result != 0)
+      return seccomp_failure(result, "seccomp_rule_add", rule->names[index]);
   }
   return ERROR_NONE;
 }
@@ -299,14 +313,18 @@ enum error_code dp_apply_seccomp(const struct seccomp_settings *settings) {
                                settings->default_errno,
                                settings->default_errno_present));
   if (filter == NULL)
-    return ERROR_SECCOMP_APPLY;
+    return seccomp_failure(-ENOMEM, "seccomp_init", NULL);
   error = add_architectures(filter, settings);
   if (!error)
     error = apply_flags(filter, settings);
   for (index = 0; !error && index < settings->rule_count; index++)
     error = add_rule(filter, &settings->rules[index]);
-  if (!error && seccomp_load(filter) != 0)
-    error = ERROR_SECCOMP_APPLY;
+  if (!error) {
+    int result = seccomp_load(filter);
+
+    if (result != 0)
+      error = seccomp_failure(result, "seccomp_load", NULL);
+  }
   seccomp_release(filter);
   return error;
 }

@@ -56,14 +56,17 @@ enum error_code dp_enter_namespaces(unsigned namespaces) {
   flags = unshare_flags(namespaces);
   if (flags == 0)
     return ERROR_NONE;
-  return unshare(flags) == 0 ? ERROR_NONE : ERROR_NAMESPACE_CREATE;
+  if (unshare(flags) == -1)
+    return dp_record_failure(ERROR_NAMESPACE_CREATE, "unshare", NULL);
+  return ERROR_NONE;
 }
 
 enum error_code dp_set_hostname(const char *hostname) {
   if (hostname == NULL || hostname[0] == '\0')
     return ERROR_NONE;
-  return sethostname(hostname, strlen(hostname)) == 0 ? ERROR_NONE
-                                                    : ERROR_HOSTNAME_SET;
+  if (sethostname(hostname, strlen(hostname)) == -1)
+    return dp_record_failure(ERROR_HOSTNAME_SET, "sethostname", hostname);
+  return ERROR_NONE;
 }
 
 /** Return the clone flag for a namespace that can be joined, else zero. */
@@ -94,15 +97,19 @@ static int open_namespace(const char *path, int flag) {
   struct statfs filesystem;
   int descriptor;
 
-  if (path == NULL || path[0] != '/')
+  if (path == NULL || path[0] != '/') {
+    errno = EINVAL;
     return -1;
+  }
   descriptor = open(path, O_RDONLY | O_CLOEXEC);
   if (descriptor == -1)
     return -1;
   if (fstatfs(descriptor, &filesystem) == -1 ||
       (unsigned long)filesystem.f_type != (unsigned long)NSFS_MAGIC ||
       ioctl(descriptor, NS_GET_NSTYPE) != flag) {
+    /* Not a namespace file of the right kind: report that, not a stale errno. */
     close(descriptor);
+    errno = EINVAL;
     return -1;
   }
   return descriptor;
@@ -147,6 +154,8 @@ enum error_code dp_join_namespaces(const struct namespace_join *joins,
       int flag = join_flag(joins[index].kind);
       int descriptor;
       int joined;
+      int closed;
+      int saved;
 
       if (flag == 0)
         return ERROR_NAMESPACE_CONFIG;
@@ -154,13 +163,25 @@ enum error_code dp_join_namespaces(const struct namespace_join *joins,
         continue;
       descriptor = open_namespace(joins[index].path, flag);
       if (descriptor == -1)
-        return ERROR_NAMESPACE_JOIN;
+        return dp_record_failure(ERROR_NAMESPACE_JOIN, "open",
+                                 joins[index].path);
       joined = setns(descriptor, flag);
-      if (close(descriptor) == -1 || joined == -1)
-        return ERROR_NAMESPACE_JOIN;
+      saved = errno;
+      closed = close(descriptor);
+      if (joined == -1) {
+        errno = saved;
+        return dp_record_failure(ERROR_NAMESPACE_JOIN, "setns",
+                                 joins[index].path);
+      }
+      if (closed == -1)
+        return dp_record_failure(ERROR_NAMESPACE_JOIN, "close",
+                                 joins[index].path);
       /* Act as the namespace's root so later setup has a mapped identity. */
-      if (is_user && dp_become_namespace_root())
-        return ERROR_NAMESPACE_JOIN;
+      if (is_user && dp_become_namespace_root()) {
+        /* Its own note is for another code; keep its errno on this one. */
+        return dp_record_failure(ERROR_NAMESPACE_JOIN, "become root",
+                                 joins[index].path);
+      }
     }
   }
   return ERROR_NONE;
@@ -242,12 +263,15 @@ static enum error_code write_id_map(pid_t child, const char *file,
     return ERROR_NAMESPACE_CREATE;
   descriptor = open(path, O_WRONLY | O_CLOEXEC);
   if (descriptor == -1)
-    return ERROR_NAMESPACE_CREATE;
+    return dp_record_failure(ERROR_NAMESPACE_CREATE, "open", path);
+  /* A short write sets no errno; clear it so the note does not blame an old one. */
+  errno = 0;
   written = dp_write(descriptor, text, used);
-  error = written.error || written.size != used ? ERROR_NAMESPACE_CREATE
-                                                : ERROR_NONE;
+  error = written.error || written.size != used
+              ? dp_record_failure(ERROR_NAMESPACE_CREATE, "write", path)
+              : ERROR_NONE;
   if (close(descriptor) == -1 && !error)
-    error = ERROR_NAMESPACE_CREATE;
+    error = dp_record_failure(ERROR_NAMESPACE_CREATE, "close", path);
   return error;
 }
 
@@ -272,12 +296,14 @@ enum error_code dp_write_id_maps(pid_t child, const struct id_mapping *uids,
       return ERROR_NAMESPACE_CREATE;
     descriptor = open(path, O_WRONLY | O_CLOEXEC);
     if (descriptor == -1)
-      return ERROR_NAMESPACE_CREATE;
+      return dp_record_failure(ERROR_NAMESPACE_CREATE, "open", path);
+    errno = 0;
     written = dp_write(descriptor, "deny", 4);
-    error = written.error || written.size != 4 ? ERROR_NAMESPACE_CREATE
-                                               : ERROR_NONE;
+    error = written.error || written.size != 4
+                ? dp_record_failure(ERROR_NAMESPACE_CREATE, "write", path)
+                : ERROR_NONE;
     if (close(descriptor) == -1 && !error)
-      error = ERROR_NAMESPACE_CREATE;
+      error = dp_record_failure(ERROR_NAMESPACE_CREATE, "close", path);
   }
   return error ? error : write_id_map(child, "gid_map", gids, gid_count);
 }
@@ -285,11 +311,11 @@ enum error_code dp_write_id_maps(pid_t child, const struct id_mapping *uids,
 enum error_code dp_become_namespace_root(void) {
   /* Dropping groups is refused once setgroups was denied; that is fine. */
   if (setresgid(0, 0, 0) == -1)
-    return ERROR_PROCESS_GID;
+    return dp_record_failure(ERROR_PROCESS_GID, "setresgid", NULL);
   if (setgroups(0, NULL) == -1 && errno != EPERM)
-    return ERROR_PROCESS_GROUPS;
+    return dp_record_failure(ERROR_PROCESS_GROUPS, "setgroups", NULL);
   if (setresuid(0, 0, 0) == -1)
-    return ERROR_PROCESS_UID;
+    return dp_record_failure(ERROR_PROCESS_UID, "setresuid", NULL);
   return ERROR_NONE;
 }
 
