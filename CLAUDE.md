@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Read `docs/decisions.md` too: it records the agreed decisions, guardrails and the quality bar for this project, and says where the plan files are.
+Read `docs/decisions.md` too: it records the agreed decisions, guardrails and the quality bar for this project, and says where the plan files are. The developer wiki is `docs/README.md` (architecture, command flows, interfaces, data plane, state, configuration, errors, testing); update the pages a change touches in the same change (table in `CONTRIBUTING.md`).
 
 `AGENTS.md` holds the binding repository rules and applies here in full: **never commit or push** (the user does), keep raw OS/libc calls in `src/dp_*.c` behind the typed interfaces in `include/yaoci/dp.h`, reuse an existing `dp_*` helper (e.g. `dp_write`) before adding a new one, and run `make check` after any data-plane change.
 
@@ -16,12 +16,13 @@ yaoci is a C11 OCI runtime meant to be a drop-in `runc` for Docker's containerd 
 
 ```sh
 make build            # ./build/yaoci
-make check            # lint (-fsyntax-only, -Werror) + boundary check + unit-test + rootfs-test; no sudo
+make check            # lint (-fsyntax-only, -Werror) + boundary check + docs check + unit-test + rootfs-test; no sudo
 make unit-test        # unit tests, runs unprivileged
 make real-root-test   # the same binary under sudo (real root)
 make test             # EVERYTHING: check + real-root-test + docker-test + docker-userns-test; needs sudo, owner-run
 make rootfs-test      # same binary under `unshare --user --map-root-user`
 make check-boundaries # only the dp_* boundary script
+make check-docs       # every declared function is in docs/interfaces.md; doc links and anchors resolve
 make docker-test      # real Docker lifecycle; needs sudo, edits and restores /etc/docker/daemon.json
 make docker-userns-test # same with Docker userns-remap (scripts/docker-userns-test.sh)
 ```

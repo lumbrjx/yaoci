@@ -13,6 +13,8 @@ Each entry says whether it is an **owner rule** (stated by the owner, binding), 
 | `DOCKER_INTEGRATION_FIXES.md` | Why the Docker-facing behavior looks the way it does (log format, PID file, state root, create handoff). |
 | `CLAUDE.md` | Build/test commands and the architecture. |
 | `AGENTS.md` | Binding repository rules. |
+| `docs/README.md` | The developer wiki (architecture, flows, interfaces, data plane, state, configuration, errors, testing, platform). |
+| `CONTRIBUTING.md`, `CHANGELOG.md` | How to contribute, and what changed. |
 
 `*.local.md` files are git-ignored on purpose. They are still the source of truth for progress: **tick an item when, and only when, the work is done and verified**, and add a short note when a part is deliberately left open (for example "needs a real-root run").
 
@@ -90,12 +92,13 @@ Each entry says whether it is an **owner rule** (stated by the owner, binding), 
 5. **Report honestly.** Say what passed, what was only tested in a user namespace, and what was not run at all (Docker, real root, RT scheduling, PID-join restore). Do not tick a plan item as fully verified when part of it is not.
 6. **Update the plan files** in the same session as the work.
 7. **Do not expand scope.** If a change reveals a related gap, record it in the plan instead of fixing it in the same change, unless the owner asks.
+8. **Update the documentation in the same change.** A new or changed function goes in `docs/interfaces.md` (`make check-docs` enforces it); changed behavior goes in the page that describes it; a user-visible change gets a line under Unreleased in `CHANGELOG.md`. The table of which change touches which page is in `CONTRIBUTING.md`. If code and a document disagree, the code is right and the document is a bug.
 
 ## Known limits and open questions
 
-- **Minimum kernel is Linux 5.12** (owner decision, 2026-11-21), set by `mount_setattr`; `openat2` (5.6) and pidfds (5.3) are older. No fallbacks: an older kernel fails CREATE with `ERROR_KERNEL_UNSUPPORTED` (`dp_check_kernel_support`). The failing branch is untested until failure injection exists. Add a note to the user docs (plan Phase 6).
-- **User namespaces and rootless mode are implemented but verified only nested and unprivileged**: the real-root mapping `0 -> 100000` (which is what exercises `dp_become_namespace_root`), Docker rootless and `--userns-remap` have not been run.
+- **Minimum kernel is Linux 5.12** (owner decision, 2026-11-21), set by `mount_setattr`; `openat2` (5.6) and pidfds (5.3) are older. No fallbacks: an older kernel fails CREATE with `ERROR_KERNEL_UNSUPPORTED` (`dp_check_kernel_support`). The failing branch is untested until failure injection exists. It is stated in `README.md` and `docs/supported-platform.md`.
+- **User namespaces and rootless mode:** the real-root mapping `0 -> 100000` and Docker `--userns-remap` passed in the owner's `make test` run (2026-12-19). Docker **rootless** and multi-ID (`newuidmap`) mappings have not been run.
 - **Not yet verified under real root or Docker:** the PID-namespace join (the user-namespace test environment cannot switch back, so that part of the test is skipped there), RT and deadline scheduling, `docker run --network container:x`, and `--no-pivot` end to end. Ask the owner to run these when relevant.
 - **`terminate_verified_process` still reaps by PID** after signalling through the handle. Safe for the runtime's own children; waiting with `waitid(P_PIDFD)` would remove the remaining window for non-children.
 - **`clang-format` and gcc's sanitizer runtimes are not installed.** Use clang for ASan/UBSan.
-- **Not started (plan Phase 4/5/6/7):** hooks, AppArmor, SELinux, ordered device-policy semantics, structured error propagation and failure-injection tests, the developer wiki, `CONTRIBUTING.md`, `CHANGELOG.md`, packaging and CI.
+- **Not started:** AppArmor, SELinux, a failure-injection mechanism and the rest of structured error propagation (devices, terminal creation, root reopening, joined PID fork), lifecycle transition rules, packaging and CI. The developer wiki, `CONTRIBUTING.md` and `CHANGELOG.md` exist (plan Phase 6).

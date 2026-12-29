@@ -1,9 +1,30 @@
 # yaoci
 
-yaoci is a C implementation of an OCI runtime engine. It is intended as a
-runc-compatible runtime binary that Docker's runc containerd shim can invoke.
-The project is currently a small, buildable foundation; the runtime
-implementation will grow under src/ and its public interfaces under include/.
+yaoci is a C11 implementation of an OCI runtime: a drop-in `runc` for Docker's
+containerd shim. It implements `create`, `start`, `state`, `kill` and `delete`
+against an OCI bundle, with namespaces (including user namespaces and rootless
+mode), cgroup v2 limits, seccomp, capabilities, lifecycle hooks and a cgroup
+device policy.
+
+**Status: alpha.** It runs real Docker containers, but it has had no security
+audit and is not recommended for production. Several OCI features are not
+supported yet (AppArmor, SELinux, mount and time namespace joins, rootless
+multi-ID mappings). A bundle that asks for something yaoci cannot enforce is
+**rejected**, never run without it. See
+[what is supported](docs/configuration.md) and the
+[known limits](CHANGELOG.md#known-limits).
+
+## Supported platform
+
+- Linux **5.12 or later** (needs `openat2`, `mount_setattr` and pidfds), tested
+  on x86_64.
+- **cgroup v2** (unified hierarchy) for resource limits and the device policy.
+- A too-old kernel makes `create` fail with
+  `yaoci: create: kernel too old: yaoci needs Linux 5.12 or later` and exit
+  status 125, before anything is created.
+
+Details, optional features and what else is needed:
+[docs/supported-platform.md](docs/supported-platform.md).
 
 ## Quick start
 
@@ -34,9 +55,23 @@ suite under a user namespace and as real root, and the Docker lifecycles with an
 without `userns-remap`. It needs `sudo` and Docker. Use `make check` for the
 quick, unprivileged subset.
 
-Useful development targets include `make check`, `make debug`, `make release`,
-`make asan`, `make format`, and `make clean`. Run `make help` for the complete
+Useful development targets include `make check`, `make check-docs`,
+`make debug`, `make release`, `make asan`, `make format`, and `make clean`. Run `make help` for the complete
 list.
+
+## Documentation
+
+The developer documentation is in [docs/](docs/README.md):
+
+- [Architecture](docs/architecture.md) and [command flows](docs/command-flows.md)
+- [Process creation](docs/process-creation.md), [state](docs/state.md) and the
+  [data plane](docs/data-plane.md)
+- [Configuration](docs/configuration.md): which `config.json` fields work
+- [Interface reference](docs/interfaces.md), [errors and logging](docs/errors-and-logging.md)
+  and [testing](docs/testing.md)
+
+To contribute, read [CONTRIBUTING.md](CONTRIBUTING.md). Changes are listed in
+[CHANGELOG.md](CHANGELOG.md).
 
 ## Layout
 
@@ -45,8 +80,8 @@ include/yaoci/  Public headers
 src/            Runtime and CLI implementation
 tests/          Unit tests
 build/          Generated binaries and object files (ignored)
-docs/           Design notes and OCI-spec research
-scripts/        Development and packaging helpers
+docs/           Developer documentation
+scripts/        Development helpers and checks
 ```
 
 ## Docker integration
@@ -110,3 +145,7 @@ Override the registered runtime name or image if needed:
 make docker-test DOCKER_RUNTIME=my-yaoci DOCKER_IMAGE=busybox:1.36 \
   DOCKER_TEST_PROGRAM=/bin/busybox
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).

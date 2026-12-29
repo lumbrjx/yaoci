@@ -53,7 +53,7 @@ TEST_OBJ     := $(TEST_SRC:%.c=$(OBJ_DIR)/%.o)
 DEPS         := $(APP_OBJ:.o=.d) $(TEST_OBJ:.o=.d)
 
 .DEFAULT_GOAL := build
-.PHONY: all build run test unit-test rootfs-test real-root-test docker-runtime-setup docker-runtime-restore docker-test docker-userns-test check check-boundaries clean debug release asan format lint help
+.PHONY: all build run test unit-test rootfs-test real-root-test docker-runtime-setup docker-runtime-restore docker-test docker-userns-test check check-boundaries check-docs clean debug release asan format lint compdb help
 
 ifeq ($(strip $(OCISPEC_LIBS)),)
 $(error libocispec is required. Install it so that 'pkg-config --libs ocispec' succeeds, or set OCISPEC_CFLAGS and LDLIBS explicitly.)
@@ -376,10 +376,14 @@ docker-test: docker-runtime-setup
 	sudo cat "$$capture"; \
 	echo 'yaoci: Docker integration test passed'
 
-check: lint check-boundaries unit-test rootfs-test
+check: lint check-boundaries check-docs unit-test rootfs-test
 
 check-boundaries:
 	sh scripts/check-dp-boundary.sh
+
+# Every declared function is in docs/interfaces.md, and doc links resolve.
+check-docs:
+	sh scripts/check-docs.sh
 
 lint:
 	$(CC) $(LINT_CPPFLAGS) $(CFLAGS) -fsyntax-only $(APP_SRC) $(TEST_SRC)
@@ -403,6 +407,13 @@ clean:
 	rm -rf $(BUILD_DIR)
 	rm -f a-*.d
 
+# clangd reads this file to find every .c file. Without it, go to definition stops at the header.
+compdb:
+	@{ printf '[\n'; sep=''; for f in $(APP_SRC) $(TEST_SRC); do \
+	  printf '%s{"directory":"%s","file":"%s","command":"%s %s %s -c %s"}' "$$sep" "$(CURDIR)" "$$f" "$(CC)" "$(LINT_CPPFLAGS)" "$(CFLAGS)" "$$f"; \
+	  sep=$$',\n'; done; printf '\n]\n'; } > compile_commands.json
+	@echo 'wrote compile_commands.json'
+
 help:
 	@printf '%s\n' \
 	  'Targets:' \
@@ -417,12 +428,14 @@ help:
 	  '  docker-runtime-setup Register built yaoci with Docker for manual testing.' \
 	  '  docker-runtime-restore Restore Docker configuration saved by setup.' \
 	  '  docker-test always restores Docker and prints its captured runtime calls.' \
-	  '  check       Run syntax, boundary, unit and user-namespace tests (no sudo).' \
+	  '  check       Run syntax, boundary, docs, unit and user-namespace tests (no sudo).' \
 	  '  check-boundaries Reject raw platform calls outside dp modules.' \
+	  '  check-docs  Require every declared function in docs and every doc link to resolve.' \
 	  '  debug       Clean and build with debug flags.' \
 	  '  release     Clean and build an optimized release.' \
 	  '  asan        Clean and run tests with Address/UB sanitizers.' \
 	  '  format      Format C sources and headers with clang-format.' \
+	  '  compdb      Write compile_commands.json so clangd can jump to .c files.' \
 	  '  clean       Remove generated build artifacts.'
 
 -include $(DEPS)

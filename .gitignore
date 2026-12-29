@@ -4,3 +4,5 @@
 *.gcda
 *.gcno
 *.local.md
+compile_commands.json
+.cache/
