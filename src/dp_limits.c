@@ -33,6 +33,16 @@ static int limit_resource(const char *name) {
   return -1;
 }
 
+/**
+ * Check process.rlimits before they are applied.
+ *
+ * Rejects when:
+ *   - there are more than PROCESS_LIMIT_MAX (16) entries
+ *   - a name is not one of the RLIMIT_* names in limit_resource
+ *   - soft is above hard (setrlimit would fail with EINVAL)
+ *   - hard is above RLIM_INFINITY
+ *   - the same name appears twice (which one would win is unclear)
+ */
 enum error_code dp_validate_limits(const struct process_limit *limits,
                                    size_t count) {
   size_t index;

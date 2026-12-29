@@ -4,10 +4,10 @@
 
 #include <signal.h>
 
+#include "hooks.h"
 #include "process_child.h"
 #include "process_kernel.h"
 #include "process_spawn.h"
-#include "hooks.h"
 #include "yaoci/dp.h"
 
 /** Inputs copied into a clone child before it enters its new namespace. */
@@ -37,12 +37,12 @@ struct child_handoff spawn_process(struct process_request request,
   struct dp_pid_result created;
 
   if (uses_clone(request))
-    created = dp_clone(
-        run_cloned_child, &child, stack + stack_size,
-        dp_namespace_clone_flags(request.settings.namespaces) | SIGCHLD);
+    created = dp_clone(run_cloned_child, &child, stack + stack_size,
+                       dp_namespace_clone_flags(request.settings.namespaces) |
+                           SIGCHLD);
   else
-    created = dp_fork_joined(request.settings.joins,
-                             request.settings.join_count);
+    created =
+        dp_fork_joined(request.settings.joins, request.settings.join_count);
   handoff.child = created.pid;
   if (created.error) {
     close_creation_files(files);
@@ -71,7 +71,7 @@ static enum error_code release_child(struct child_handoff handoff) {
   struct dp_fd_io released = dp_write(handoff.hook_gate, &pid, sizeof(pid));
 
   return released.error || released.size != sizeof(pid) ? ERROR_PROCESS_CREATE
-                                                         : ERROR_NONE;
+                                                        : ERROR_NONE;
 }
 
 /** Write the paused child's ID maps, then release it. */
@@ -102,9 +102,9 @@ static enum error_code run_runtime_hooks(struct process_request request,
 
 struct process_result confirm_process(struct process_request request,
                                       struct child_handoff handoff) {
-  struct process_result result = {
-      .terminal_master = handoff.terminal_master,
-      .execution_channel = handoff.execution_channel};
+  struct process_result result = {.terminal_master = handoff.terminal_master,
+                                  .execution_channel =
+                                      handoff.execution_channel};
   struct dp_child_report reported;
   struct process_observation observed;
 

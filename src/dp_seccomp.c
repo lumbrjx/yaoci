@@ -194,7 +194,22 @@ static enum error_code validate_rules(const struct seccomp_settings *settings) {
   return ERROR_NONE;
 }
 
-/** Reject malformed names, relationships, and unsupported notification. */
+/**
+ * Check linux.seccomp before any filter is built.
+ *
+ * Accepts no seccomp section. Otherwise rejects when:
+ *   - the profile was too large to copy (`oversized`)
+ *   - defaultAction is missing, unknown, or SCMP_ACT_NOTIFY
+ *   - listenerPath or listenerMetadata is set (notification unsupported)
+ *   - an architecture or flag is unknown, or listed twice
+ *   - there are more than PROCESS_SECCOMP_RULE_MAX (128) rules
+ *   - a rule has no syscall names, an unknown syscall name, an unknown or
+ *     NOTIFY action, an errnoRet on an action that takes none, or more than
+ *     6 argument checks
+ *   - an argument check lacks index or value, has index >= 6, or an
+ *     unknown operator
+ * Nothing here calls the kernel; it only checks names and shapes.
+ */
 enum error_code dp_validate_seccomp(const struct seccomp_settings *settings) {
   if (settings == NULL)
     return ERROR_SECCOMP_CONFIG;

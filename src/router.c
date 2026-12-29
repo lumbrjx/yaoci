@@ -2,6 +2,11 @@
 #include "output.h"
 #include "router.h"
 
+/**
+ * Run the cmd_* function for the parsed command and return its exit code.
+ *
+ * Flow: CREATE 2/9. Next: cmd_create (src/cmd_create.c).
+ */
 int route_command(const struct command_request *request) {
   switch (request->command) {
   case COMMAND_HELP:

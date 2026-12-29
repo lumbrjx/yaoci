@@ -179,7 +179,7 @@ static bool joinable_namespace(unsigned kind) {
 
 /**
  * Reject unknown kinds, duplicates, and paths for namespaces that cannot be
- * joined yet (mount, user, time). Opening the paths is left to CREATE.
+ * joined yet (mount, time). Opening the paths is left to CREATE.
  */
 static bool unsupported_namespaces(const runtime_spec_schema_config_linux *linux) {
   unsigned seen = 0;

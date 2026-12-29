@@ -32,6 +32,10 @@ static struct dp_attempt signal_attempt(void *context) {
                              errno == EINTR};
 }
 
+/**
+ * Copy the current process. fork() returns twice: the child's PID in the
+ * parent and 0 in the child.
+ */
 struct dp_pid_result dp_fork(void) {
   pid_t pid = fork();
 
@@ -39,6 +43,11 @@ struct dp_pid_result dp_fork(void) {
                    : (struct dp_pid_result){pid, ERROR_NONE};
 }
 
+/**
+ * Like fork, but the child starts in entry(argument) on the given stack,
+ * and flags such as CLONE_NEWPID create namespaces for it at birth.
+ * stack_top is the end of the stack buffer, because the stack grows down.
+ */
 struct dp_pid_result dp_clone(dp_child_entry entry, void *argument,
                               void *stack_top, int flags) {
   pid_t pid;

@@ -66,6 +66,11 @@ enum error_code dp_prepare_standard_io(void) {
   return ERROR_NONE;
 }
 
+/**
+ * Check --preserve-fds N: descriptors 3 .. 3+N-1 must be open now.
+ * Rejects when one of them is closed, because the container would be
+ * promised a descriptor it never gets.
+ */
 enum error_code dp_validate_inherited_fds(unsigned count) {
   unsigned index;
 
@@ -170,6 +175,11 @@ enum error_code dp_set_user(uid_t uid, gid_t gid, const gid_t *groups,
   return ERROR_NONE;
 }
 
+/**
+ * Check process.oomScoreAdj. Rejects values outside -1000..1000, the range
+ * /proc/<pid>/oom_score_adj accepts. -1000 means never OOM-kill, 1000 means
+ * kill first.
+ */
 enum error_code dp_validate_oom_score_adj(int adjustment) {
   return adjustment >= -1000 && adjustment <= 1000
              ? ERROR_NONE

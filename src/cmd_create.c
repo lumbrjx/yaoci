@@ -91,7 +91,17 @@ static enum error_code deliver_process_descriptor(
   return error;
 }
 
-/** Create a stopped process from a validated bundle configuration. */
+/**
+ * Create a stopped process from a validated bundle configuration.
+ *
+ * Loads <bundle>/config.json, rejects any setting yaoci cannot enforce,
+ * resolves the rootfs directory, and converts the config into plain
+ * process and cgroup settings. Nothing after this point reads the JSON.
+ * The settings are then passed to create_process, which returns once the
+ * container process is fully set up and stopped.
+ *
+ * Flow: CREATE 4/9. Next: create_process (src/process_create.c).
+ */
 static struct process_result create_bundle_process(const char *bundle,
                                                    const char *id,
                                                    unsigned preserve_fds,
@@ -108,9 +118,11 @@ static struct process_result create_bundle_process(const char *bundle,
     result.error = error;
     return result;
   }
+  /* Optional debug copy of the config; a failure here is only reported. */
   error = capture_config(config);
   if (error)
     print_command_error("debug capture", error);
+  /* Fail closed: unsupported or unsafe settings stop CREATE here. */
   error = validate_config(config);
   if (!error)
     error = validate_cgroup_config(config, manager);
@@ -127,6 +139,7 @@ static struct process_result create_bundle_process(const char *bundle,
                                        .id = id,
                                        .bundle = bundle};
     request.cgroup.rootless = rootless;
+    /* Make the child, set it up, and leave it stopped. */
     result = create_process(request);
   } else {
     result.error = error;
@@ -135,11 +148,27 @@ static struct process_result create_bundle_process(const char *bundle,
   return result;
 }
 
+/**
+ * CREATE: build a container and leave it waiting for START.
+ *
+ * On success the container process exists, is fully set up (namespaces,
+ * mounts, limits, user), and is stopped with SIGSTOP. Its state is saved
+ * with status "created" so START, KILL and DELETE can find it. The
+ * program from config.json (for example `sleep 30`) has not run yet.
+ *
+ * Any failure after the process exists goes through cancel_create, which
+ * kills the process and removes its cgroup, so no half-made container is
+ * left behind.
+ *
+ * Flow: CREATE 3/9. Next: create_bundle_process (this file).
+ * The state is saved at the end of this function (CREATE 9/9).
+ */
 int cmd_create(const struct global_options *global,
                    const struct create_options *options) {
   enum cgroup_manager manager = global->systemd_cgroup
                                     ? CGROUP_MANAGER_SYSTEMD
                                     : CGROUP_MANAGER_FILESYSTEM;
+  /* The saved state keeps an absolute path, so later commands still find it. */
   struct dp_path_result bundle = dp_canonical_path(options->bundle);
   struct process_result created = {0};
   struct dp_pid_file pid_file = {0};
@@ -154,6 +183,7 @@ int cmd_create(const struct global_options *global,
                                   rootless_enabled(global), manager);
   if (created.error)
     return fail_command_detail("create", created.error, created.detail);
+  /* Hand the terminal and a pidfd to the caller (Docker) when it asked. */
   error = deliver_terminal(&created.terminal_master,
                            options->console_socket);
   if (!error)
@@ -161,12 +191,22 @@ int cmd_create(const struct global_options *global,
                                        options->pidfd_socket);
   if (error)
     return cancel_create(created.process, created.cgroup, &pid_file, error);
+  /*
+   * The PID file is prepared now but committed only after the state is
+   * saved, so a failed CREATE never leaves a PID file behind.
+   */
   if (options->pid_file != NULL) {
     pid_file = dp_prepare_pid_file(options->pid_file, created.process.id);
     error = pid_file.error;
   }
   if (error)
     return cancel_create(created.process, created.cgroup, &pid_file, error);
+  /*
+   * Save the container: id, bundle, PID plus start time, cgroup and the
+   * status "created". add_state refuses an id that already exists.
+   *
+   * Flow: CREATE 9/9. The stopped process now waits for START.
+   */
   error = init_state(&state, options->container_id, bundle.path,
                      created.process, created.cgroup,
                      created.execution_channel);
@@ -176,6 +216,7 @@ int cmd_create(const struct global_options *global,
   }
   if (!error && options->pid_file != NULL)
     error = dp_commit_pid_file(&pid_file);
+  /* The PID file failed after the state was saved: undo the state too. */
   if (error && state_saved) {
     enum error_code cleanup =
         remove_created_state(global->root, options->container_id);

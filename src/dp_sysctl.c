@@ -66,6 +66,22 @@ static bool valid_sysctl_name(const char *name) {
   return component;
 }
 
+/**
+ * Check linux.sysctl before anything is written to /proc/sys.
+ *
+ * Accepts no sysctls. Otherwise rejects when:
+ *   - there is no mount namespace (writes go through the container's own
+ *     /proc/sys)
+ *   - a key is empty, longer than 255, has an empty part (a..b), or uses
+ *     characters other than letters, digits, '_', '-' and '.'
+ *   - a value is longer than 4096 bytes
+ *   - a net.* key without a created network namespace
+ *   - an fs.mqueue.* or System V IPC key (ipc_sysctl) without a created IPC
+ *     namespace
+ *   - any other key (vm.*, kernel.hostname, ...): those are host-wide
+ * Owning the namespace is required so a container never changes a setting
+ * it shares with the host or another container.
+ */
 enum error_code dp_validate_sysctls(char *const *names, char *const *values,
                                     size_t count, unsigned namespaces) {
   size_t index;

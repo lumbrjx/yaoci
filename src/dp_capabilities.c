@@ -96,6 +96,17 @@ static enum error_code parse_capabilities(
   return ERROR_NONE;
 }
 
+/**
+ * Check process.capabilities before any set is changed.
+ *
+ * Accepts no capabilities section (all sets empty). Otherwise rejects when:
+ *   - a name is NULL or not in capability_names
+ *   - a name appears twice in the same set
+ *   - effective holds a capability that permitted does not
+ *   - ambient holds a capability not in both permitted and inheritable
+ * The last two are kernel rules: capset and PR_CAP_AMBIENT_RAISE would
+ * fail in the child with EPERM.
+ */
 enum error_code dp_validate_capabilities(
     const struct process_capabilities *capabilities) {
   struct capability_masks masks;

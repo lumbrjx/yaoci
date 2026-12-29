@@ -87,6 +87,20 @@ static bool combine_flags(const struct scheduler_settings *settings,
   return true;
 }
 
+/**
+ * Check process.scheduler before sched_setattr.
+ *
+ * Accepts nothing configured. Otherwise rejects when:
+ *   - the policy is not one of the names in `policies`
+ *   - a flag is unknown (utilization clamps are refused on purpose)
+ *   - nice is outside -20..19
+ *   - SCHED_FIFO/SCHED_RR priority is outside 1..99,
+ *     or another policy has a non-zero priority
+ *   - SCHED_DEADLINE does not have 0 < runtime <= deadline <= period,
+ *     or another policy sets runtime, deadline or period
+ * These are the kernel's own rules; checking them here turns a vague
+ * EINVAL in the child into a clear config error.
+ */
 enum error_code dp_validate_scheduler(const struct scheduler_settings *settings) {
   int policy;
   uint64_t flags;
@@ -152,6 +166,11 @@ static int io_class_value(const char *name) {
   return -1;
 }
 
+/**
+ * Check process.ioPriority. Accepts nothing configured. Otherwise rejects
+ * a class other than IOPRIO_CLASS_RT, _BE or _IDLE, or a level outside
+ * 0..7 (0 is the highest priority within the class).
+ */
 enum error_code dp_validate_io_priority(
     const struct io_priority_settings *settings) {
   if (settings == NULL || !settings->configured)
@@ -177,6 +196,7 @@ enum error_code dp_apply_io_priority(
   return ERROR_NONE;
 }
 
+/** Check process.user.umask. Rejects anything above 0777 (non-permission bits). */
 enum error_code dp_validate_umask(unsigned mask) {
   return mask <= UMASK_MAX ? ERROR_NONE : ERROR_PROCESS_UMASK_CONFIG;
 }

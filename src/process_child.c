@@ -105,7 +105,15 @@ static enum error_code pause_for_runtime_hooks(
                        request->id, request->bundle, "creating", *pid);
 }
 
-/** Report completed setup and wait until CREATE releases the START gate. */
+/**
+ * Report completed setup and wait until CREATE releases the START gate.
+ *
+ * The child closes its copy of the gate's write end, tells the parent
+ * "ready", then blocks in read() on the gate. read() returns only when
+ * every write end is closed. The parent closes the last one right after
+ * stopping this process, so the read finishes when START resumes it with
+ * SIGCONT. Any byte arriving on the gate is unexpected and is an error.
+ */
 static enum error_code wait_for_start(struct creation_files files) {
   struct dp_child_report ready = {0};
   char unexpected;
@@ -125,6 +133,32 @@ static enum error_code wait_for_start(struct creation_files files) {
   return ERROR_NONE;
 }
 
+/**
+ * Body of the container process. Runs only in the child and never returns.
+ *
+ * The child sets up its own environment in this order:
+ *   1. write oomScoreAdj (before a user namespace changes our uid)
+ *   2. with a created user namespace: wait for the parent to write the ID
+ *      maps, then become root of the namespace
+ *   3. join the namespaces given by path, then create the new ones
+ *   4. set the hostname
+ *   5. with a mount namespace: mounts, devices, sysctls, masked and
+ *      read-only paths, read-only root
+ *   6. attach the terminal, and pause for the parent's runtime hooks
+ *   7. enter the rootfs (pivot_root, or chroot)
+ *   8. scheduler, I/O priority, umask, resource limits, capabilities, user
+ *   9. report ready and wait at the start gate (CREATE ends here)
+ *  10. after START: startContainer hooks, no_new_privs, seccomp
+ *  11. exec the configured program, which replaces this process
+ * The full table, with the reason for each position, is in
+ * docs/process-creation.md.
+ * Privileged steps come before the user and capabilities are dropped.
+ * On any failure dp_abort_child sends the error to the parent on the
+ * errors pipe and exits.
+ *
+ * Flow: CREATE 7/9, in the child, while the parent runs confirm_process
+ * (CREATE 8/9, src/process_spawn.c).
+ */
 void run_process_child(struct process_request request,
                        struct creation_files files) {
   struct process_settings settings = request.settings;
@@ -157,6 +191,7 @@ void run_process_child(struct process_request request,
     error = dp_set_hostname(settings.hostname);
   if (error)
     dp_abort_child(files.errors[1], child_error(error));
+  /* Build the container's filesystem view inside its own mount namespace. */
   if (settings.namespaces & DP_NAMESPACE_MOUNT) {
     struct dp_fd_result reopened =
         dp_reopen_root(files.rootfs, request.rootfs);
@@ -213,20 +248,24 @@ void run_process_child(struct process_request request,
     if (error)
       dp_abort_child(files.errors[1], child_error(error));
   }
+  /* From here on, / is the container's rootfs. */
   entered = dp_enter_root(files.rootfs, settings.directory, entry);
   if (entered.error)
     dp_abort_child(files.errors[1], mount_report(entered));
   error = apply_process_settings(settings);
   if (error)
     dp_abort_child(files.errors[1], child_error(error));
+  /* CREATE stops this process here; START resumes it. */
   error = wait_for_start(files);
   if (!error)
     error = run_hook_list(&settings.hooks.stages[HOOK_START_CONTAINER],
                           request.id, request.bundle, "created", host_pid);
+  /* Restrictions that would block the steps above are applied last. */
   if (!error)
     error = dp_set_no_new_privileges(settings.no_new_privileges);
   if (!error)
     error = dp_apply_seccomp(&settings.seccomp);
+  /* exec replaces yaoci with the program; it returns only on failure. */
   if (!error)
     error = dp_execute(settings.arguments, settings.environment,
                        request.preserve_fds);

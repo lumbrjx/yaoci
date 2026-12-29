@@ -115,6 +115,19 @@ static int open_namespace(const char *path, int flag) {
   return descriptor;
 }
 
+/**
+ * Check linux.namespaces entries that carry a path (joins).
+ *
+ * Accepts no joins. Otherwise rejects when:
+ *   - there are more than PROCESS_NAMESPACE_JOIN_MAX (8)
+ *   - the kind cannot be joined: only network, IPC, UTS, cgroup, PID and
+ *     user can (join_flag); mount and time are refused
+ *   - the same kind is joined twice, or is also being created
+ *   - a user namespace is being created (joined namespaces would belong
+ *     to a different user namespace)
+ *   - the path is not absolute, does not open, is not on nsfs, or is a
+ *     namespace of another kind (open_namespace checks the descriptor)
+ */
 enum error_code dp_validate_namespace_joins(const struct namespace_join *joins,
                                             size_t count, unsigned created) {
   unsigned seen = 0;

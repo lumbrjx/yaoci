@@ -195,6 +195,12 @@ static enum error_code next_destination_component(
   return ERROR_NONE;
 }
 
+/**
+ * Check the kernel has the calls yaoci needs: openat2 (Linux 5.6) and
+ * mount_setattr (5.12). Each is called with bad arguments: a kernel that
+ * has it fails with EBADF/EFAULT, one that lacks it fails with ENOSYS.
+ * Rejects only on ENOSYS.
+ */
 enum error_code dp_check_kernel_support(void) {
   /* Invalid arguments: a kernel that has the call fails with EBADF/EFAULT. */
   if (syscall(SYS_openat2, -1, "", NULL, 0) == -1 && errno == ENOSYS)
