@@ -71,7 +71,8 @@ The developer documentation is in [docs/](docs/README.md):
   and [testing](docs/testing.md)
 
 To contribute, read [CONTRIBUTING.md](CONTRIBUTING.md). Changes are listed in
-[CHANGELOG.md](CHANGELOG.md).
+[CHANGELOG.md](CHANGELOG.md). To report a vulnerability, see
+[SECURITY.md](SECURITY.md).
 
 ## Layout
 

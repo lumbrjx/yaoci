@@ -60,7 +60,7 @@ How to use this file:
 - Test targets: `make check`, `make rootfs-test`, `make real-root-test`,
   `make docker-test`, `make docker-userns-test`, and `make test` for all of
   them; `make check-docs`; `make compdb` for clangd.
-- Developer documentation under `docs/`, and `CONTRIBUTING.md`.
+- Developer documentation under `docs/`, `CONTRIBUTING.md` and `SECURITY.md`.
 
 ### Changed
 

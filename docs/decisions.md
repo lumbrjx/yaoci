@@ -1,6 +1,6 @@
 # Decisions and guardrails
 
-This file records what the project owner and the agents working with them have agreed. It exists so that a new agent can keep the same quality bar and does not re-open settled questions. Read it with `AGENTS.md` (binding rules), `CLAUDE.md` (commands and architecture) and the plan files listed below.
+This file records what the project owner and the agents working with them have agreed. It exists so that a new agent can keep the same quality bar and does not re-open settled questions. Read it with `AGENTS.md` (binding rules, local only), `CLAUDE.md` (commands and architecture) and the plan files listed below.
 
 Each entry says whether it is an **owner rule** (stated by the owner, binding), an **agreed decision** (proposed in a session and accepted by the owner), or an **open question** (not decided; ask before choosing).
 
@@ -8,13 +8,15 @@ Each entry says whether it is an **owner rule** (stated by the owner, binding), 
 
 | File | Purpose |
 |------|---------|
-| `NEXT.local.md` | The roadmap, in phases. Work from the first incomplete item unless the owner redirects. |
-| `FIX_PLAN.local.md` | The review findings from 2026-10-15, with a suggested order. All items are done. |
+| `NEXT.local.md` (local only) | The roadmap, in phases. Work from the first incomplete item unless the owner redirects. |
+| `FIX_PLAN.local.md` (local only) | The review findings from 2026-10-15, with a suggested order. All items are done. |
 | `DOCKER_INTEGRATION_FIXES.md` | Why the Docker-facing behavior looks the way it does (log format, PID file, state root, create handoff). |
 | `CLAUDE.md` | Build/test commands and the architecture. |
-| `AGENTS.md` | Binding repository rules. |
+| `AGENTS.md` (local only) | Binding repository rules. |
 | `docs/README.md` | The developer wiki (architecture, flows, interfaces, data plane, state, configuration, errors, testing, platform). |
 | `CONTRIBUTING.md`, `CHANGELOG.md` | How to contribute, and what changed. |
+
+**Local only means not in the repository.** `NEXT.local.md`, `FIX_PLAN.local.md` and `AGENTS.md` live on the maintainer's machine and are excluded from Git on purpose, so a fresh clone does not have them. The agents and the owner use them; a contributor does not need them: everything needed to build, change and test the code is in `CONTRIBUTING.md` and this folder, and the rules in `AGENTS.md` are summarized in `CLAUDE.md` and below.
 
 `*.local.md` files are git-ignored on purpose. They are still the source of truth for progress: **tick an item when, and only when, the work is done and verified**, and add a short note when a part is deliberately left open (for example "needs a real-root run").
 

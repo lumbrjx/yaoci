@@ -211,6 +211,5 @@ not read, and do not claim a test passed that you did not run.
 ## Reporting a security problem
 
 yaoci has not had a security audit and is not recommended for production use.
-Please do not report a vulnerability in a public issue. Contact the maintainer
-privately through their GitHub profile. A `SECURITY.md` with a dedicated
-contact is planned.
+Please do not report a vulnerability in a public issue. Use GitHub's private
+report, as described in [SECURITY.md](SECURITY.md).
